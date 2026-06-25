@@ -44,6 +44,7 @@ impl Source for LocalSource {
         Ok(FileStat {
             mtime_ms,
             size: meta.len(),
+            is_dir: meta.is_dir(),
         })
     }
 

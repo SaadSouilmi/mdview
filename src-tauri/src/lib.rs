@@ -94,15 +94,142 @@ async fn open(target: String) -> Result<Document, String> {
         .map_err(|e| e.to_string())?
 }
 
-/// Load whatever was passed on the command line at startup (or the welcome doc).
-#[tauri::command]
-async fn load_initial() -> Result<Document, String> {
-    match cli_target() {
-        Some(target) => tokio::task::spawn_blocking(move || open_location(&target))
-            .await
-            .map_err(|e| e.to_string())?,
-        None => Ok(welcome_document()),
+/// One entry in a directory listing, with a ready-to-use child target.
+#[derive(Serialize, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct EntryDto {
+    name: String,
+    is_dir: bool,
+    /// Full target string for this entry (`path` or `host:path`).
+    target: String,
+    is_markdown: bool,
+}
+
+fn is_markdown(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    lower.ends_with(".md") || lower.ends_with(".markdown")
+}
+
+/// Join a child name onto a unix-style remote directory path.
+fn join_unix(dir: &str, name: &str) -> String {
+    match dir {
+        "" | "." => name.to_string(),
+        d if d.ends_with('/') => format!("{d}{name}"),
+        d => format!("{d}/{name}"),
     }
+}
+
+/// List a directory target's immediate children. Blocking.
+fn list_target(target: &str) -> Result<Vec<EntryDto>, String> {
+    match Location::parse(target) {
+        Location::Local(dir) => {
+            let dir_str = dir.to_string_lossy().to_string();
+            let entries = LocalSource::new()
+                .list_dir(&dir_str)
+                .map_err(|e| e.to_string())?;
+            Ok(entries
+                .into_iter()
+                .map(|e| {
+                    let child = dir.join(&e.name).to_string_lossy().to_string();
+                    EntryDto {
+                        is_markdown: !e.is_dir && is_markdown(&e.name),
+                        target: child,
+                        name: e.name,
+                        is_dir: e.is_dir,
+                    }
+                })
+                .collect())
+        }
+        Location::Remote { host, path } => {
+            let src = ssh::get_or_connect(&host).map_err(|e| e.to_string())?;
+            let entries = src.list_dir(&path).map_err(|e| e.to_string())?;
+            Ok(entries
+                .into_iter()
+                .map(|e| {
+                    let child = join_unix(&path, &e.name);
+                    EntryDto {
+                        is_markdown: !e.is_dir && is_markdown(&e.name),
+                        target: format!("{host}:{child}"),
+                        name: e.name,
+                        is_dir: e.is_dir,
+                    }
+                })
+                .collect())
+        }
+    }
+}
+
+/// Whether a target points at a directory. Blocking.
+fn target_is_dir(target: &str) -> Result<bool, String> {
+    let stat = match Location::parse(target) {
+        Location::Local(p) => LocalSource::new()
+            .stat(&p.to_string_lossy())
+            .map_err(|e| e.to_string())?,
+        Location::Remote { host, path } => ssh::get_or_connect(&host)
+            .map_err(|e| e.to_string())?
+            .stat(&path)
+            .map_err(|e| e.to_string())?,
+    };
+    Ok(stat.is_dir)
+}
+
+/// What the frontend needs at startup: a document to show and/or a tree root.
+#[derive(Serialize, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+struct Startup {
+    document: Option<Document>,
+    /// Directory target to root the file tree at, if any.
+    tree_root: Option<String>,
+    error: Option<String>,
+}
+
+/// Resolve the CLI target into startup state (dir -> tree, file -> document).
+fn resolve_startup(target: &str) -> Startup {
+    match target_is_dir(target) {
+        Ok(true) => Startup {
+            tree_root: Some(target.to_string()),
+            ..Default::default()
+        },
+        Ok(false) => match open_location(target) {
+            Ok(doc) => Startup {
+                document: Some(doc),
+                ..Default::default()
+            },
+            Err(e) => Startup {
+                error: Some(e),
+                ..Default::default()
+            },
+        },
+        Err(e) => Startup {
+            error: Some(e),
+            ..Default::default()
+        },
+    }
+}
+
+/// Startup state from the CLI target (or the welcome doc when none).
+#[tauri::command]
+async fn startup() -> Startup {
+    match cli_target() {
+        Some(target) => tokio::task::spawn_blocking(move || resolve_startup(&target))
+            .await
+            .unwrap_or_else(|e| Startup {
+                error: Some(e.to_string()),
+                ..Default::default()
+            }),
+        None => Startup {
+            document: Some(welcome_document()),
+            ..Default::default()
+        },
+    }
+}
+
+/// List a directory target's entries (for lazy tree expansion).
+#[tauri::command]
+async fn list_dir(target: String) -> Result<Vec<EntryDto>, String> {
+    tokio::task::spawn_blocking(move || list_target(&target))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 /// Exit the application (bound to `q` in the frontend, zathura-style).
@@ -119,7 +246,8 @@ pub fn run() {
             render_markdown,
             highlight_css,
             open,
-            load_initial,
+            startup,
+            list_dir,
             quit
         ])
         .run(tauri::generate_context!())
@@ -150,4 +278,67 @@ mod tests {
 
     // Remote opening hits the network and is verified live against a real host
     // (see Phase 4 manual verification), not in a unit test.
+
+    #[test]
+    fn detects_markdown_names() {
+        assert!(is_markdown("readme.md"));
+        assert!(is_markdown("NOTES.MD"));
+        assert!(is_markdown("doc.markdown"));
+        assert!(!is_markdown("script.rs"));
+        assert!(!is_markdown("mdfile")); // no extension
+    }
+
+    #[test]
+    fn join_unix_handles_bases() {
+        assert_eq!(join_unix(".", "a.md"), "a.md");
+        assert_eq!(join_unix("", "a.md"), "a.md");
+        assert_eq!(join_unix("notes", "a.md"), "notes/a.md");
+        assert_eq!(join_unix("notes/", "a.md"), "notes/a.md");
+        assert_eq!(join_unix("/srv/notes", "a.md"), "/srv/notes/a.md");
+    }
+
+    #[test]
+    fn list_target_local_builds_child_targets_and_flags_markdown() {
+        let mut dir = std::env::temp_dir();
+        dir.push(format!("mdview-tree-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.md"), "x").unwrap();
+        std::fs::write(dir.join("b.rs"), "x").unwrap();
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+
+        let entries = list_target(&dir.to_string_lossy()).unwrap();
+        // Directory first.
+        assert_eq!(entries[0].name, "sub");
+        assert!(entries[0].is_dir);
+        // Markdown flagged, child target points inside the dir.
+        let a = entries.iter().find(|e| e.name == "a.md").unwrap();
+        assert!(a.is_markdown);
+        assert!(a.target.ends_with("a.md"));
+        let b = entries.iter().find(|e| e.name == "b.rs").unwrap();
+        assert!(!b.is_markdown);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_startup_opens_dir_as_tree_root() {
+        let mut dir = std::env::temp_dir();
+        dir.push(format!("mdview-startup-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let s = resolve_startup(&dir.to_string_lossy());
+        assert!(s.tree_root.is_some());
+        assert!(s.document.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_startup_renders_file_as_document() {
+        let mut p = std::env::temp_dir();
+        p.push(format!("mdview-startup-file-{}.md", std::process::id()));
+        std::fs::write(&p, "# hi").unwrap();
+        let s = resolve_startup(&p.to_string_lossy());
+        assert!(s.document.is_some());
+        assert!(s.tree_root.is_none());
+        let _ = std::fs::remove_file(&p);
+    }
 }

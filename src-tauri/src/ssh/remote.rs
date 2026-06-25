@@ -136,6 +136,7 @@ async fn handle_cmd(sftp: &SftpSession, cmd: Cmd) {
                     .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                     .map(|d| d.as_millis() as u64),
                 size: m.size.unwrap_or(0),
+                is_dir: m.is_dir(),
             });
             let _ = reply.send(res.map_err(|e| classify(&path, e)));
         }

@@ -33,6 +33,63 @@ body {
   padding: 0;
   background: var(--bg);
   color: var(--fg);
+  height: 100%;
+}
+
+/* App layout: optional tree sidebar + scrollable preview. */
+#app {
+  display: flex;
+  height: 100vh;
+}
+
+.tree {
+  flex: 0 0 260px;
+  height: 100vh;
+  overflow: auto;
+  border-right: 1px solid var(--border);
+  background: var(--code-bg);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 13px;
+  padding: 0.5rem 0;
+  user-select: none;
+}
+
+.tree.hidden {
+  display: none;
+}
+
+.tree-row {
+  white-space: nowrap;
+  padding-top: 2px;
+  padding-bottom: 2px;
+  padding-right: 0.5rem;
+  cursor: pointer;
+  border-radius: 4px;
+}
+
+.tree-row:hover {
+  background: var(--border);
+}
+
+.tree-row.selected {
+  background: var(--accent);
+  color: #fff;
+}
+
+.tree-row.dimmed {
+  opacity: 0.55;
+}
+
+.tree-error {
+  color: #d1242f;
+  padding: 0.5rem 0.75rem;
+  white-space: pre-wrap;
+}
+
+#preview {
+  flex: 1 1 auto;
+  height: 100vh;
+  overflow: auto;
 }
 
 .markdown-body {
