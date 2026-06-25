@@ -58,6 +58,8 @@ Built with Rust + Tauri (system webview). See
 
 ## Status
 
-All eight implementation phases are complete. The live SSH/SFTP path compiles
-and its pure logic is unit-tested, but end-to-end remote behavior (and
-transparent reconnect) is pending verification against a real host.
+All eight implementation phases are complete, and opening remote files over
+SSH is verified working end-to-end against a real host. Remaining polish:
+transparent reconnect on a dropped connection is unit-tested but not yet
+exercised against a real drop; push-based watching (notify/inotifywait) and a
+"reconnecting…" indicator are deferred.
