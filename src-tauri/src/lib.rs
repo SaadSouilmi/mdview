@@ -2,13 +2,21 @@ mod location;
 mod render;
 mod source;
 mod ssh;
+mod watch;
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use location::Location;
 use serde::Serialize;
-use source::{LocalSource, Source};
+use source::{FileStat, LocalSource, Source};
+use tauri::{AppHandle, Emitter};
+
+/// Generation counter: each new open supersedes prior watchers.
+static WATCH_GEN: AtomicU64 = AtomicU64::new(0);
 
 /// A rendered document handed to the frontend.
-#[derive(Serialize, Debug)]
+#[derive(Serialize, Debug, Clone)]
 struct Document {
     /// Rendered HTML fragment.
     html: String,
@@ -86,12 +94,15 @@ fn highlight_css() -> String {
     render::highlight_css()
 }
 
-/// Open and render a target (file path or `host:path`).
+/// Open and render a target (file path or `host:path`), then watch it for edits.
 #[tauri::command]
-async fn open(target: String) -> Result<Document, String> {
-    tokio::task::spawn_blocking(move || open_location(&target))
+async fn open(app: AppHandle, target: String) -> Result<Document, String> {
+    let t = target.clone();
+    let doc = tokio::task::spawn_blocking(move || open_location(&t))
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())??;
+    start_watch(app, target);
+    Ok(doc)
 }
 
 /// One entry in a directory listing, with a ready-to-use child target.
@@ -159,18 +170,56 @@ fn list_target(target: &str) -> Result<Vec<EntryDto>, String> {
     }
 }
 
-/// Whether a target points at a directory. Blocking.
-fn target_is_dir(target: &str) -> Result<bool, String> {
-    let stat = match Location::parse(target) {
+/// Stat a target (file or dir). Blocking.
+fn stat_target(target: &str) -> Result<FileStat, String> {
+    match Location::parse(target) {
         Location::Local(p) => LocalSource::new()
             .stat(&p.to_string_lossy())
-            .map_err(|e| e.to_string())?,
+            .map_err(|e| e.to_string()),
         Location::Remote { host, path } => ssh::get_or_connect(&host)
             .map_err(|e| e.to_string())?
             .stat(&path)
-            .map_err(|e| e.to_string())?,
-    };
-    Ok(stat.is_dir)
+            .map_err(|e| e.to_string()),
+    }
+}
+
+/// Whether a target points at a directory. Blocking.
+fn target_is_dir(target: &str) -> Result<bool, String> {
+    Ok(stat_target(target)?.is_dir)
+}
+
+/// Watch `target` and emit `file-changed` (with freshly rendered HTML) on edits.
+/// A new call supersedes any previous watcher via the generation counter.
+fn start_watch(app: AppHandle, target: String) {
+    let generation = WATCH_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    std::thread::Builder::new()
+        .name("mdview-watch".into())
+        .spawn(move || {
+            // Establish the baseline; bail if we can't even stat it once.
+            let mut prev = match stat_target(&target) {
+                Ok(s) => s,
+                Err(_) => return,
+            };
+            loop {
+                std::thread::sleep(Duration::from_millis(watch::POLL_MS));
+                if WATCH_GEN.load(Ordering::SeqCst) != generation {
+                    return; // a newer file is open; stop watching this one
+                }
+                match stat_target(&target) {
+                    Ok(cur) => {
+                        if watch::changed(&prev, &cur) {
+                            prev = cur;
+                            // Re-render and push; ignore transient read failures.
+                            if let Ok(doc) = open_location(&target) {
+                                let _ = app.emit("file-changed", doc);
+                            }
+                        }
+                    }
+                    Err(_) => { /* file briefly gone mid-write; keep watching */ }
+                }
+            }
+        })
+        .ok();
 }
 
 /// What the frontend needs at startup: a document to show and/or a tree root.
@@ -209,14 +258,22 @@ fn resolve_startup(target: &str) -> Startup {
 
 /// Startup state from the CLI target (or the welcome doc when none).
 #[tauri::command]
-async fn startup() -> Startup {
+async fn startup(app: AppHandle) -> Startup {
     match cli_target() {
-        Some(target) => tokio::task::spawn_blocking(move || resolve_startup(&target))
-            .await
-            .unwrap_or_else(|e| Startup {
-                error: Some(e.to_string()),
-                ..Default::default()
-            }),
+        Some(target) => {
+            let t = target.clone();
+            let s = tokio::task::spawn_blocking(move || resolve_startup(&t))
+                .await
+                .unwrap_or_else(|e| Startup {
+                    error: Some(e.to_string()),
+                    ..Default::default()
+                });
+            // If we opened a single file (not a tree root), watch it.
+            if s.document.is_some() && s.tree_root.is_none() {
+                start_watch(app, target);
+            }
+            s
+        }
         None => Startup {
             document: Some(welcome_document()),
             ..Default::default()

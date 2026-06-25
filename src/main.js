@@ -1,4 +1,5 @@
 const { invoke } = window.__TAURI__.core;
+const { listen } = window.__TAURI__.event;
 
 const preview = () => document.querySelector("#preview");
 const treeEl = () => document.querySelector("#tree");
@@ -15,8 +16,20 @@ async function loadHighlightCss() {
   }
 }
 
+// Live reload: backend pushes freshly rendered HTML; keep scroll position.
+async function listenForChanges() {
+  await listen("file-changed", (e) => {
+    const doc = e.payload;
+    const top = preview().scrollTop;
+    preview().innerHTML = doc.html;
+    if (doc.title) document.title = doc.title;
+    preview().scrollTo(0, top);
+  });
+}
+
 async function start() {
   await loadHighlightCss();
+  await listenForChanges();
   let s;
   try {
     s = await invoke("startup");
