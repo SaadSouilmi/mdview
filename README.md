@@ -20,6 +20,8 @@ installed on the remote**.
 - Open local **or** remote files over SSH/SFTP — reuses your `~/.ssh/config`,
   keys, and ssh-agent. No sshfs, no remote agent, no macFUSE.
 - Lazy file-tree sidebar for browsing directories (local or remote).
+- Renders embedded images — local **and** remote ones are read through the same
+  SSH/SFTP path and inlined, so they show up over SSH too.
 - Live reload: edit in your own editor, the preview updates itself.
 - Keyboard-driven, zathura-style.
 

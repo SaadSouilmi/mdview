@@ -12,6 +12,13 @@ It pops a clean window, renders like VSCode, and opens files over SSH with
 I wanted a snappy, barebones way to *view* markdown — local or on a remote box —
 without launching something heavy. So I made one.
 
+## Images render too
+
+Local (and remote) images are read through the same file source and inlined, so
+they show up even over SSH:
+
+![a sample image](sample.png)
+
 ## Things it renders nicely
 
 - **Bold**, *italic*, ~~strikethrough~~, and `inline code`

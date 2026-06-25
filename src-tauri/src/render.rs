@@ -8,8 +8,9 @@
 //! code spans get CSS classes rather than baked-in colors, so the matching
 //! palette can follow the OS light/dark theme via `highlight_css()`.
 
+use comrak::nodes::NodeValue;
 use comrak::plugins::syntect::SyntectAdapterBuilder;
-use comrak::{markdown_to_html_with_plugins, Options, Plugins};
+use comrak::{format_html_with_plugins, parse_document, Arena, Options, Plugins};
 use syntect::highlighting::ThemeSet;
 use syntect::html::{css_for_theme_with_class_style, ClassStyle};
 
@@ -32,10 +33,36 @@ fn gfm_options() -> Options<'static> {
 
 /// Convert markdown text to an HTML fragment with highlighted code blocks.
 pub fn to_html(markdown: &str) -> String {
+    to_html_with_images(markdown, |_| None)
+}
+
+/// Like [`to_html`], but each image URL is passed to `resolve`; if it returns
+/// `Some(new_url)` (e.g. a `data:` URI read through a `Source`), the image src
+/// is rewritten. Returning `None` leaves the original URL untouched (used for
+/// external `https://` images, which the webview loads directly).
+pub fn to_html_with_images(
+    markdown: &str,
+    mut resolve: impl FnMut(&str) -> Option<String>,
+) -> String {
+    let arena = Arena::new();
+    let options = gfm_options();
+    let root = parse_document(&arena, markdown, &options);
+
+    for node in root.descendants() {
+        let mut data = node.data.borrow_mut();
+        if let NodeValue::Image(ref mut link) = data.value {
+            if let Some(new_url) = resolve(&link.url) {
+                link.url = new_url;
+            }
+        }
+    }
+
     let adapter = SyntectAdapterBuilder::new().css().build();
     let mut plugins = Plugins::default();
     plugins.render.codefence_syntax_highlighter = Some(&adapter);
-    markdown_to_html_with_plugins(markdown, &gfm_options(), &plugins)
+    let mut out = Vec::new();
+    format_html_with_plugins(root, &options, &mut out, &plugins).expect("format html");
+    String::from_utf8(out).unwrap_or_default()
 }
 
 /// The CSS that colors the highlighted code classes, light + dark.
@@ -105,6 +132,25 @@ mod tests {
             html.contains("class=\"source rust\"") || html.contains("<span"),
             "expected highlighted spans, got: {html}"
         );
+    }
+
+    #[test]
+    fn inlines_resolved_image_as_data_uri() {
+        // A png data URI must survive comrak's safe-mode URL filter.
+        let html = to_html_with_images("![pic](pic.png)", |url| {
+            assert_eq!(url, "pic.png");
+            Some("data:image/png;base64,AAAA".to_string())
+        });
+        assert!(
+            html.contains("data:image/png;base64,AAAA"),
+            "expected inlined data uri, got: {html}"
+        );
+    }
+
+    #[test]
+    fn leaves_image_url_when_resolver_returns_none() {
+        let html = to_html_with_images("![pic](https://example.com/p.png)", |_| None);
+        assert!(html.contains("https://example.com/p.png"), "got: {html}");
     }
 
     #[test]

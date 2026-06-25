@@ -65,7 +65,18 @@ fn open_location(target: &str, force: bool) -> Result<Document, String> {
                 .and_then(|s| s.to_str())
                 .unwrap_or("mdview")
                 .to_string();
-            render_bytes(bytes, title, path_str)
+            let text = decode(bytes, &path_str)?;
+            // Resolve images relative to the file's own directory.
+            let base = std::path::Path::new(&path_str)
+                .parent()
+                .map(|p| p.to_path_buf())
+                .unwrap_or_default();
+            let src = LocalSource::new();
+            let html = render::to_html_with_images(&text, |url| {
+                let joined = base.join(url);
+                inline_image(url, &src, &joined.to_string_lossy())
+            });
+            Ok(Document { html, title, path: path_str })
         }
         Location::Remote { host, path } => {
             let src = ssh::get_or_connect(&host).map_err(|e| e.to_string())?;
@@ -76,20 +87,63 @@ fn open_location(target: &str, force: bool) -> Result<Document, String> {
                 .filter(|s| !s.is_empty())
                 .unwrap_or(&host)
                 .to_string();
-            render_bytes(bytes, title, format!("{host}:{path}"))
+            let display = format!("{host}:{path}");
+            let text = decode(bytes, &display)?;
+            // Resolve images relative to the remote file's directory.
+            let base = path
+                .rsplit_once('/')
+                .map(|(dir, _)| dir.to_string())
+                .unwrap_or_default();
+            let html = render::to_html_with_images(&text, |url| {
+                let joined = join_unix(&base, url);
+                inline_image(url, src.as_ref(), &joined)
+            });
+            Ok(Document { html, title, path: display })
         }
     }
 }
 
-/// Decode bytes as UTF-8 text and render to a `Document`.
-fn render_bytes(bytes: Vec<u8>, title: String, path: String) -> Result<Document, String> {
-    let text = String::from_utf8(bytes)
-        .map_err(|_| format!("{path} is not a text file (binary or non-UTF-8)"))?;
-    Ok(Document {
-        html: render::to_html(&text),
-        title,
-        path,
-    })
+/// Decode bytes as UTF-8 text, with a clean message for binary files.
+fn decode(bytes: Vec<u8>, path: &str) -> Result<String, String> {
+    String::from_utf8(bytes)
+        .map_err(|_| format!("{path} is not a text file (binary or non-UTF-8)"))
+}
+
+/// Largest image inlined as a data URI (keeps the HTML payload sane).
+const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
+
+/// MIME type for image extensions comrak permits as `data:` URIs in safe mode.
+fn image_mime(url: &str) -> Option<&'static str> {
+    let lower = url.split(['?', '#']).next().unwrap_or(url).to_lowercase();
+    if lower.ends_with(".png") {
+        Some("image/png")
+    } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+        Some("image/jpeg")
+    } else if lower.ends_with(".gif") {
+        Some("image/gif")
+    } else if lower.ends_with(".webp") {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
+/// Read an image referenced by markdown through `source` and return a `data:`
+/// URI, or `None` to leave the original URL (external URLs, unsupported types,
+/// unreadable or oversized files).
+fn inline_image(original_url: &str, source: &dyn Source, resolved_path: &str) -> Option<String> {
+    // Leave external/absolute-scheme and already-inlined URLs alone.
+    if original_url.contains("://") || original_url.starts_with("data:") {
+        return None;
+    }
+    let mime = image_mime(original_url)?;
+    let bytes = source.read_file(resolved_path).ok()?;
+    if bytes.is_empty() || bytes.len() > MAX_IMAGE_BYTES {
+        return None;
+    }
+    use base64::Engine;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    Some(format!("data:{mime};base64,{b64}"))
 }
 
 /// The first non-flag CLI argument, if any (the file/dir to open).
@@ -370,6 +424,32 @@ mod tests {
         // Forcing past the cap loads it.
         assert!(open_location(&path, true).is_ok());
         let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn local_image_is_inlined_as_data_uri() {
+        let mut dir = std::env::temp_dir();
+        dir.push(format!("mdview-img-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("pic.png"), [1u8, 2, 3, 4]).unwrap();
+        std::fs::write(dir.join("doc.md"), "# hi\n\n![a picture](pic.png)\n").unwrap();
+
+        let doc = open_location(&dir.join("doc.md").to_string_lossy(), false).unwrap();
+        assert!(
+            doc.html.contains("data:image/png;base64,"),
+            "image not inlined: {}",
+            doc.html
+        );
+        // External images are left untouched.
+        std::fs::write(
+            dir.join("ext.md"),
+            "![x](https://example.com/p.png)\n",
+        )
+        .unwrap();
+        let doc2 = open_location(&dir.join("ext.md").to_string_lossy(), false).unwrap();
+        assert!(doc2.html.contains("https://example.com/p.png"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
