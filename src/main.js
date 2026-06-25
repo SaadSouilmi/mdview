@@ -73,10 +73,18 @@ function showError(msg) {
   updateStatus();
 }
 
-async function openTarget(target) {
+async function openTarget(target, force = false) {
   try {
-    showDocument(await invoke("open", { target }));
+    showDocument(await invoke("open", { target, force }));
   } catch (err) {
+    const msg = String(err);
+    if (msg.startsWith("TOO_LARGE:")) {
+      const mb = (parseInt(msg.slice("TOO_LARGE:".length), 10) / (1024 * 1024)).toFixed(1);
+      if (confirm(`This file is ${mb} MB. Open it anyway?`)) {
+        openTarget(target, true);
+      }
+      return;
+    }
     showError(err);
   }
 }

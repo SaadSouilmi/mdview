@@ -25,6 +25,7 @@ fn map_err(path: &str, err: io::Error) -> SourceError {
     match err.kind() {
         io::ErrorKind::NotFound => SourceError::NotFound(path.to_string()),
         io::ErrorKind::PermissionDenied => SourceError::PermissionDenied(path.to_string()),
+        io::ErrorKind::NotADirectory => SourceError::NotADirectory(path.to_string()),
         _ => SourceError::Io(format!("{path}: {err}")),
     }
 }
@@ -117,6 +118,14 @@ mod tests {
         let path = tmp.file("b.md", "hello");
         let stat = LocalSource::new().stat(&path).unwrap();
         assert_eq!(stat.size, 5);
+    }
+
+    #[test]
+    fn list_dir_on_a_file_is_not_a_directory() {
+        let tmp = TempDir::new("notdir");
+        let path = tmp.file("f.md", "x");
+        let err = LocalSource::new().list_dir(&path).unwrap_err();
+        assert!(matches!(err, SourceError::NotADirectory(_)), "got {err:?}");
     }
 
     #[test]

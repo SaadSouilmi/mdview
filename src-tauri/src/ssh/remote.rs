@@ -73,9 +73,11 @@ impl RemoteSource {
                     }
                 };
 
-                // _handle must stay alive: dropping it tears down the session.
-                let (_handle, sftp) = match rt.block_on(establish(&alias)) {
-                    Ok(conn) => conn,
+                // `current` holds the live (handle, sftp). The handle must stay
+                // alive — dropping it tears down the session. On a connection
+                // error we drop it so the next request transparently reconnects.
+                let mut current = match rt.block_on(establish(&alias)) {
+                    Ok(conn) => Some(conn),
                     Err(e) => {
                         let _ = ready_tx.send(Err(e));
                         return;
@@ -84,7 +86,7 @@ impl RemoteSource {
                 let _ = ready_tx.send(Ok(()));
 
                 while let Ok(cmd) = cmd_rx.recv() {
-                    rt.block_on(handle_cmd(&sftp, cmd));
+                    rt.block_on(run_command(&mut current, &alias, cmd));
                 }
             })
             .map_err(|e| SourceError::Io(format!("failed to spawn ssh thread: {e}")))?;
@@ -118,41 +120,95 @@ impl Source for RemoteSource {
     }
 }
 
+/// Ensure a connection, run the command, and (lazily) reconnect on failure.
+async fn run_command(
+    current: &mut Option<(client::Handle<Handler>, SftpSession)>,
+    alias: &str,
+    cmd: Cmd,
+) {
+    if current.is_none() {
+        if let Ok(conn) = establish(alias).await {
+            *current = Some(conn);
+        }
+    }
+    match current.as_ref() {
+        Some((_handle, sftp)) => {
+            // A connection-level error drops the session so the next request
+            // re-establishes it; file-level errors (NotFound) leave it intact.
+            if handle_cmd(sftp, cmd).await {
+                *current = None;
+            }
+        }
+        None => reply_disconnected(cmd, alias),
+    }
+}
+
+/// Reply to a command when no connection could be (re)established.
+fn reply_disconnected(cmd: Cmd, alias: &str) {
+    let err = SourceError::Io(format!("not connected to {alias}"));
+    match cmd {
+        Cmd::ReadFile(_, reply) => {
+            let _ = reply.send(Err(err));
+        }
+        Cmd::Stat(_, reply) => {
+            let _ = reply.send(Err(err));
+        }
+        Cmd::ListDir(_, reply) => {
+            let _ = reply.send(Err(err));
+        }
+    }
+}
+
 /// Run one command against the SFTP session and reply.
-async fn handle_cmd(sftp: &SftpSession, cmd: Cmd) {
+/// Returns `true` if the error looked like a dead connection (caller reconnects).
+async fn handle_cmd(sftp: &SftpSession, cmd: Cmd) -> bool {
     match cmd {
         Cmd::ReadFile(path, reply) => {
             let res = sftp
                 .read(path.clone())
                 .await
                 .map_err(|e| classify(&path, e));
+            let dead = matches!(res, Err(SourceError::Io(_)));
             let _ = reply.send(res);
+            dead
         }
         Cmd::Stat(path, reply) => {
-            let res = sftp.metadata(path.clone()).await.map(|m| FileStat {
-                mtime_ms: m
-                    .modified()
-                    .ok()
-                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                    .map(|d| d.as_millis() as u64),
-                size: m.size.unwrap_or(0),
-                is_dir: m.is_dir(),
-            });
-            let _ = reply.send(res.map_err(|e| classify(&path, e)));
+            let res = sftp
+                .metadata(path.clone())
+                .await
+                .map(|m| FileStat {
+                    mtime_ms: m
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                        .map(|d| d.as_millis() as u64),
+                    size: m.size.unwrap_or(0),
+                    is_dir: m.is_dir(),
+                })
+                .map_err(|e| classify(&path, e));
+            let dead = matches!(res, Err(SourceError::Io(_)));
+            let _ = reply.send(res);
+            dead
         }
         Cmd::ListDir(path, reply) => {
-            let res = sftp.read_dir(path.clone()).await.map(|entries| {
-                let mut out: Vec<DirEntry> = entries
-                    .map(|e| DirEntry {
-                        name: e.file_name(),
-                        is_dir: e.file_type().is_dir(),
-                    })
-                    .filter(|e| e.name != "." && e.name != "..")
-                    .collect();
-                out.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then(a.name.cmp(&b.name)));
-                out
-            });
-            let _ = reply.send(res.map_err(|e| classify(&path, e)));
+            let res = sftp
+                .read_dir(path.clone())
+                .await
+                .map(|entries| {
+                    let mut out: Vec<DirEntry> = entries
+                        .map(|e| DirEntry {
+                            name: e.file_name(),
+                            is_dir: e.file_type().is_dir(),
+                        })
+                        .filter(|e| e.name != "." && e.name != "..")
+                        .collect();
+                    out.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then(a.name.cmp(&b.name)));
+                    out
+                })
+                .map_err(|e| classify(&path, e));
+            let dead = matches!(res, Err(SourceError::Io(_)));
+            let _ = reply.send(res);
+            dead
         }
     }
 }

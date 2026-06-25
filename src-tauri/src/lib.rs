@@ -37,9 +37,23 @@ fn welcome_document() -> Document {
     }
 }
 
+/// Files larger than this require explicit confirmation before loading.
+const MAX_BYTES: u64 = 5 * 1024 * 1024;
+
 /// Read and render a target into a `Document`. Blocking (network for remote);
 /// callers run it off the UI runtime via `spawn_blocking`.
-fn open_location(target: &str) -> Result<Document, String> {
+///
+/// `force` bypasses the large-file size cap (set after the user confirms).
+fn open_location(target: &str, force: bool) -> Result<Document, String> {
+    let stat = stat_target(target)?;
+    if stat.is_dir {
+        return Err(format!("{target} is a directory"));
+    }
+    if !force && stat.size > MAX_BYTES {
+        // Sentinel the frontend recognizes to prompt for confirmation.
+        return Err(format!("TOO_LARGE:{}", stat.size));
+    }
+
     match Location::parse(target) {
         Location::Local(path) => {
             let path_str = path.to_string_lossy().to_string();
@@ -69,7 +83,8 @@ fn open_location(target: &str) -> Result<Document, String> {
 
 /// Decode bytes as UTF-8 text and render to a `Document`.
 fn render_bytes(bytes: Vec<u8>, title: String, path: String) -> Result<Document, String> {
-    let text = String::from_utf8(bytes).map_err(|_| format!("{path} is not valid UTF-8 text"))?;
+    let text = String::from_utf8(bytes)
+        .map_err(|_| format!("{path} is not a text file (binary or non-UTF-8)"))?;
     Ok(Document {
         html: render::to_html(&text),
         title,
@@ -96,9 +111,9 @@ fn highlight_css() -> String {
 
 /// Open and render a target (file path or `host:path`), then watch it for edits.
 #[tauri::command]
-async fn open(app: AppHandle, target: String) -> Result<Document, String> {
+async fn open(app: AppHandle, target: String, force: bool) -> Result<Document, String> {
     let t = target.clone();
-    let doc = tokio::task::spawn_blocking(move || open_location(&t))
+    let doc = tokio::task::spawn_blocking(move || open_location(&t, force))
         .await
         .map_err(|e| e.to_string())??;
     start_watch(app, target);
@@ -210,7 +225,8 @@ fn start_watch(app: AppHandle, target: String) {
                         if watch::changed(&prev, &cur) {
                             prev = cur;
                             // Re-render and push; ignore transient read failures.
-                            if let Ok(doc) = open_location(&target) {
+                            // force=true: never prompt for size during live reload.
+                            if let Ok(doc) = open_location(&target, true) {
                                 let _ = app.emit("file-changed", doc);
                             }
                         }
@@ -239,7 +255,7 @@ fn resolve_startup(target: &str) -> Startup {
             tree_root: Some(target.to_string()),
             ..Default::default()
         },
-        Ok(false) => match open_location(target) {
+        Ok(false) => match open_location(target, false) {
             Ok(doc) => Startup {
                 document: Some(doc),
                 ..Default::default()
@@ -320,7 +336,7 @@ mod tests {
         let mut p = std::env::temp_dir();
         p.push(format!("mdview-open-{}.md", std::process::id()));
         std::fs::write(&p, "# Title\n\ncontent").unwrap();
-        let doc = open_location(&p.to_string_lossy()).unwrap();
+        let doc = open_location(&p.to_string_lossy(), false).unwrap();
         assert!(doc.html.contains("<h1>"));
         assert!(doc.html.contains("Title"));
         assert!(doc.title.ends_with(".md"));
@@ -329,8 +345,33 @@ mod tests {
 
     #[test]
     fn missing_local_file_reports_clean_error() {
-        let err = open_location("/definitely/not/here/xyz.md").unwrap_err();
+        let err = open_location("/definitely/not/here/xyz.md", false).unwrap_err();
         assert!(err.contains("not found"), "got: {err}");
+    }
+
+    #[test]
+    fn oversized_file_reports_too_large_then_loads_when_forced() {
+        let mut p = std::env::temp_dir();
+        p.push(format!("mdview-big-{}.md", std::process::id()));
+        let big = vec![b'a'; (MAX_BYTES + 1) as usize];
+        std::fs::write(&p, &big).unwrap();
+        let path = p.to_string_lossy().to_string();
+
+        let err = open_location(&path, false).unwrap_err();
+        assert!(err.starts_with("TOO_LARGE:"), "got: {err}");
+        // Forcing past the cap loads it.
+        assert!(open_location(&path, true).is_ok());
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn binary_file_reports_not_text() {
+        let mut p = std::env::temp_dir();
+        p.push(format!("mdview-bin-{}.md", std::process::id()));
+        std::fs::write(&p, [0xff, 0xfe, 0x00, 0x01]).unwrap();
+        let err = open_location(&p.to_string_lossy(), false).unwrap_err();
+        assert!(err.contains("not a text file"), "got: {err}");
+        let _ = std::fs::remove_file(&p);
     }
 
     // Remote opening hits the network and is verified live against a real host
