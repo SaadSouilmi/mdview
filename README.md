@@ -59,6 +59,22 @@ top; switch with the number keys or `[` / `]`.
 
 In the tree: `j`/`k` move, `l`/`h` expand/collapse, `Enter` opens.
 
+## Install
+
+Build a self-contained release binary and put it on your `PATH`:
+
+```sh
+npm install
+cargo build --release --manifest-path src-tauri/Cargo.toml
+install -m 755 src-tauri/target/release/mdview ~/.local/bin/mdview
+codesign --force --sign - ~/.local/bin/mdview   # macOS only
+```
+
+**macOS note:** re-run `codesign --force --sign -` after every rebuild/reinstall.
+Replacing an ad-hoc-signed binary in place leaves a stale code-signing cache, and
+the OS will `Killed: 9` it on launch until it's re-signed. Using `install` (which
+creates a new file) plus the re-sign avoids this.
+
 ## Development
 
 ```sh
