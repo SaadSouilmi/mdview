@@ -1,0 +1,63 @@
+# mdview
+
+A fast, keyboard-driven markdown previewer with **seamless SSH** support.
+
+Pops a clean window (zathura-style), renders markdown the way VSCode does, and
+can open files and folders on a remote machine over SSH — with **nothing
+installed on the remote**.
+
+## Features
+
+- VSCode-like rendering (GitHub-Flavored Markdown via `comrak`) with
+  syntax-highlighted code blocks (`syntect`), light/dark aware.
+- Open local **or** remote files over SSH/SFTP — reuses your `~/.ssh/config`,
+  keys, and ssh-agent. No sshfs, no remote agent, no macFUSE.
+- Lazy file-tree sidebar for browsing directories (local or remote).
+- Live reload: edit in your own editor, the preview updates itself.
+- Keyboard-driven, zathura-style.
+
+## Usage
+
+```sh
+mdview ./notes/readme.md        # local file
+mdview ./docs/                  # local folder (opens the tree)
+mdview myhost:notes/readme.md   # remote file over SSH
+mdview myhost:project/          # remote folder (opens the tree)
+mdview                          # empty window; press o to open
+```
+
+`myhost` is any alias from your `~/.ssh/config`.
+
+## Keybindings
+
+| Key | Action |
+|-----|--------|
+| `j` / `k`, `↓` / `↑` | scroll down / up |
+| `d` / `u` | half-page down / up |
+| `g` / `G` | top / bottom |
+| `/`, `n` / `N` | search, next / previous match |
+| `+` / `-` / `0` | zoom in / out / reset |
+| `Tab` | toggle file tree |
+| `o` | open a file/folder by path |
+| `r` | refresh current file |
+| `q` | quit |
+
+In the tree: `j`/`k` move, `l`/`h` expand/collapse, `Enter` opens.
+
+## Development
+
+```sh
+npm install
+npm run tauri dev        # run in dev
+cargo test --manifest-path src-tauri/Cargo.toml   # run tests
+npm run tauri build      # build a release bundle
+```
+
+Built with Rust + Tauri (system webview). See
+`docs/design-plans/2026-06-25-ssh-markdown-previewer.md` for the full design.
+
+## Status
+
+All eight implementation phases are complete. The live SSH/SFTP path compiles
+and its pure logic is unit-tested, but end-to-end remote behavior (and
+transparent reconnect) is pending verification against a real host.
