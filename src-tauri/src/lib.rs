@@ -1,6 +1,7 @@
 mod location;
 mod render;
 mod source;
+mod ssh;
 
 use location::Location;
 use serde::Serialize;
@@ -28,7 +29,8 @@ fn welcome_document() -> Document {
     }
 }
 
-/// Read and render a target into a `Document`.
+/// Read and render a target into a `Document`. Blocking (network for remote);
+/// callers run it off the UI runtime via `spawn_blocking`.
 fn open_location(target: &str) -> Result<Document, String> {
     match Location::parse(target) {
         Location::Local(path) => {
@@ -36,23 +38,35 @@ fn open_location(target: &str) -> Result<Document, String> {
             let bytes = LocalSource::new()
                 .read_file(&path_str)
                 .map_err(|e| e.to_string())?;
-            let text = String::from_utf8(bytes)
-                .map_err(|_| format!("{path_str} is not valid UTF-8 text"))?;
             let title = path
                 .file_name()
                 .and_then(|s| s.to_str())
                 .unwrap_or("mdview")
                 .to_string();
-            Ok(Document {
-                html: render::to_html(&text),
-                title,
-                path: path_str,
-            })
+            render_bytes(bytes, title, path_str)
         }
-        Location::Remote { host, .. } => Err(format!(
-            "remote files ({host}:…) aren't supported yet — coming in Phase 4"
-        )),
+        Location::Remote { host, path } => {
+            let src = ssh::get_or_connect(&host).map_err(|e| e.to_string())?;
+            let bytes = src.read_file(&path).map_err(|e| e.to_string())?;
+            let title = path
+                .rsplit('/')
+                .next()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&host)
+                .to_string();
+            render_bytes(bytes, title, format!("{host}:{path}"))
+        }
     }
+}
+
+/// Decode bytes as UTF-8 text and render to a `Document`.
+fn render_bytes(bytes: Vec<u8>, title: String, path: String) -> Result<Document, String> {
+    let text = String::from_utf8(bytes).map_err(|_| format!("{path} is not valid UTF-8 text"))?;
+    Ok(Document {
+        html: render::to_html(&text),
+        title,
+        path,
+    })
 }
 
 /// The first non-flag CLI argument, if any (the file/dir to open).
@@ -74,15 +88,19 @@ fn highlight_css() -> String {
 
 /// Open and render a target (file path or `host:path`).
 #[tauri::command]
-fn open(target: &str) -> Result<Document, String> {
-    open_location(target)
+async fn open(target: String) -> Result<Document, String> {
+    tokio::task::spawn_blocking(move || open_location(&target))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 /// Load whatever was passed on the command line at startup (or the welcome doc).
 #[tauri::command]
-fn load_initial() -> Result<Document, String> {
+async fn load_initial() -> Result<Document, String> {
     match cli_target() {
-        Some(target) => open_location(&target),
+        Some(target) => tokio::task::spawn_blocking(move || open_location(&target))
+            .await
+            .map_err(|e| e.to_string())?,
         None => Ok(welcome_document()),
     }
 }
@@ -130,9 +148,6 @@ mod tests {
         assert!(err.contains("not found"), "got: {err}");
     }
 
-    #[test]
-    fn remote_target_reports_not_yet_supported() {
-        let err = open_location("server:notes/readme.md").unwrap_err();
-        assert!(err.contains("Phase 4"), "got: {err}");
-    }
+    // Remote opening hits the network and is verified live against a real host
+    // (see Phase 4 manual verification), not in a unit test.
 }
