@@ -6,6 +6,11 @@ Pops a clean window (zathura-style), renders markdown the way VSCode does, and
 can open files and folders on a remote machine over SSH — with **nothing
 installed on the remote**.
 
+> A small utility I vibecoded on the side because I wanted a snappy, barebones
+> way to view markdown — without launching a heavy program, copying files around,
+> or compiling the markdown to HTML first. Just `mdview file.md` and a window pops
+> up. It scratches my own itch; use it if it scratches yours.
+
 ## Features
 
 - VSCode-like rendering (GitHub-Flavored Markdown via `comrak`) with
@@ -63,3 +68,7 @@ SSH is verified working end-to-end against a real host. Remaining polish:
 transparent reconnect on a dropped connection is unit-tested but not yet
 exercised against a real drop; push-based watching (notify/inotifywait) and a
 "reconnecting…" indicator are deferred.
+
+## License
+
+[MIT](LICENSE) © Saad Souilmi

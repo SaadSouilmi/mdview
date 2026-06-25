@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "A fast, keyboard-driven markdown previewer with seamless SSH support"
 authors = ["Saad Souilmi"]
 edition = "2021"
+license = "MIT"
 
 [lib]
 # The `_lib` suffix keeps the lib name distinct from the bin name (needed on Windows).
