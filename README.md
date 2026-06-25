@@ -11,8 +11,7 @@ installed on the remote**.
 > or compiling the markdown to HTML first. Just `mdview file.md` and a window pops
 > up. It scratches my own itch; use it if it scratches yours.
 
-<!-- Save a screenshot to docs/screenshot.png and uncomment the line below: -->
-<!-- ![mdview](docs/screenshot.png) -->
+![mdview](docs/screenshot.png)
 
 ## Features
 
