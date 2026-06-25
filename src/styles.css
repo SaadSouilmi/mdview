@@ -36,15 +36,22 @@ body {
   height: 100%;
 }
 
-/* App layout: optional tree sidebar + scrollable preview. */
+/* App layout: column of [tree | preview] over a status bar. */
+body {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+}
+
 #app {
   display: flex;
-  height: 100vh;
+  flex: 1 1 auto;
+  min-height: 0;
 }
 
 .tree {
   flex: 0 0 260px;
-  height: 100vh;
+  height: 100%;
   overflow: auto;
   border-right: 1px solid var(--border);
   background: var(--code-bg);
@@ -88,8 +95,66 @@ body {
 
 #preview {
   flex: 1 1 auto;
-  height: 100vh;
+  height: 100%;
   overflow: auto;
+  outline: none;
+}
+
+/* Status bar (zathura-style): file/target + scroll %. */
+.status {
+  flex: 0 0 auto;
+  height: 22px;
+  line-height: 22px;
+  padding: 0 0.75rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  background: var(--code-bg);
+  border-top: 1px solid var(--border);
+  color: var(--muted);
+  display: flex;
+  justify-content: space-between;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+/* Prompt bar for search (/) and open (o). */
+.prompt {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.25rem 0.75rem;
+  background: var(--code-bg);
+  border-top: 1px solid var(--border);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 13px;
+}
+.prompt.hidden {
+  display: none;
+}
+.prompt #prompt-label {
+  color: var(--muted);
+}
+.prompt #prompt-input {
+  flex: 1 1 auto;
+  border: none;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  outline: none;
+}
+.prompt #prompt-count {
+  color: var(--muted);
+}
+
+/* Search highlights. */
+mark.search-hit {
+  background: #ffd33d;
+  color: #1f2328;
+  border-radius: 2px;
+}
+mark.search-hit.current {
+  background: #fb8500;
 }
 
 .markdown-body {

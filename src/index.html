@@ -11,9 +11,15 @@
   <body>
     <div id="app">
       <nav id="tree" class="tree hidden" aria-label="File tree"></nav>
-      <article id="preview" class="markdown-body">
+      <article id="preview" class="markdown-body" tabindex="0">
         <p class="loading">Loading…</p>
       </article>
     </div>
+    <div id="prompt" class="prompt hidden">
+      <span id="prompt-label"></span>
+      <input id="prompt-input" spellcheck="false" autocomplete="off" />
+      <span id="prompt-count"></span>
+    </div>
+    <footer id="status" class="status"></footer>
   </body>
 </html>

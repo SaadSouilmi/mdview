@@ -1,8 +1,13 @@
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 
-const preview = () => document.querySelector("#preview");
-const treeEl = () => document.querySelector("#tree");
+const $ = (sel) => document.querySelector(sel);
+const preview = () => $("#preview");
+const treeEl = () => $("#tree");
+const statusEl = () => $("#status");
+
+let currentTarget = null; // re-openable target of the shown document
+let zoom = 1.0;
 
 // ---------------------------------------------------------------------------
 // Startup
@@ -10,19 +15,16 @@ const treeEl = () => document.querySelector("#tree");
 
 async function loadHighlightCss() {
   try {
-    document.querySelector("#highlight-css").textContent = await invoke("highlight_css");
+    $("#highlight-css").textContent = await invoke("highlight_css");
   } catch {
     /* highlighting is non-essential */
   }
 }
 
-// Live reload: backend pushes freshly rendered HTML; keep scroll position.
 async function listenForChanges() {
   await listen("file-changed", (e) => {
-    const doc = e.payload;
     const top = preview().scrollTop;
-    preview().innerHTML = doc.html;
-    if (doc.title) document.title = doc.title;
+    applyDocument(e.payload);
     preview().scrollTo(0, top);
   });
 }
@@ -30,15 +32,17 @@ async function listenForChanges() {
 async function start() {
   await loadHighlightCss();
   await listenForChanges();
+  preview().addEventListener("scroll", updateStatus);
+
   let s;
   try {
     s = await invoke("startup");
   } catch (err) {
-    preview().innerHTML = `<pre class="error">${err}</pre>`;
+    showError(err);
     return;
   }
   if (s.error) {
-    preview().innerHTML = `<pre class="error">${s.error}</pre>`;
+    showError(s.error);
   } else if (s.document) {
     showDocument(s.document);
   }
@@ -48,29 +52,72 @@ async function start() {
       preview().innerHTML = `<p class="loading">Select a file from the tree (Tab) to preview it.</p>`;
     }
   }
+  updateStatus();
+}
+
+function applyDocument(doc) {
+  preview().innerHTML = doc.html;
+  if (doc.title) document.title = doc.title;
+  if (doc.path) currentTarget = doc.path;
+  applyZoom();
 }
 
 function showDocument(doc) {
-  preview().innerHTML = doc.html;
-  document.title = doc.title || "mdview";
+  applyDocument(doc);
   preview().scrollTo(0, 0);
+  updateStatus();
+}
+
+function showError(msg) {
+  preview().innerHTML = `<pre class="error">${msg}</pre>`;
+  updateStatus();
 }
 
 async function openTarget(target) {
   try {
     showDocument(await invoke("open", { target }));
   } catch (err) {
-    preview().innerHTML = `<pre class="error">${err}</pre>`;
+    showError(err);
   }
+}
+
+// ---------------------------------------------------------------------------
+// Status line
+// ---------------------------------------------------------------------------
+
+function updateStatus() {
+  const p = preview();
+  const range = p.scrollHeight - p.clientHeight;
+  const pct = range > 1 ? Math.round((p.scrollTop / range) * 100) : 100;
+  const label = currentTarget || "mdview";
+  statusEl().innerHTML = `<span>${label}</span><span>${pct}%</span>`;
+}
+
+// ---------------------------------------------------------------------------
+// Scrolling & zoom (preview is the scroll container)
+// ---------------------------------------------------------------------------
+
+const STEP = 64;
+
+function scrollBy(dy) {
+  preview().scrollBy(0, dy);
+}
+
+function applyZoom() {
+  preview().style.fontSize = `${(16 * zoom).toFixed(1)}px`;
+}
+
+function setZoom(z) {
+  zoom = Math.min(3, Math.max(0.5, z));
+  applyZoom();
 }
 
 // ---------------------------------------------------------------------------
 // File tree (lazy, keyboard-navigable)
 // ---------------------------------------------------------------------------
 
-// node: { name, target, isDir, isMarkdown, depth, expanded, children|null }
 let roots = [];
-let selected = 0; // index into the flattened visible list
+let selected = 0;
 let treeActive = false;
 
 async function initTree(rootTarget) {
@@ -86,18 +133,9 @@ async function initTree(rootTarget) {
 }
 
 function toNode(entry, depth) {
-  return {
-    name: entry.name,
-    target: entry.target,
-    isDir: entry.isDir,
-    isMarkdown: entry.isMarkdown,
-    depth,
-    expanded: false,
-    children: null,
-  };
+  return { ...entry, depth, expanded: false, children: null };
 }
 
-// Flatten currently-visible nodes (respecting expansion) in display order.
 function visibleNodes() {
   const out = [];
   const walk = (nodes) => {
@@ -146,7 +184,6 @@ async function expand(node) {
   node.expanded = true;
 }
 
-// Click / Enter behavior: dirs toggle, files open.
 async function activate(node) {
   if (node.isDir) {
     if (node.expanded) node.expanded = false;
@@ -213,7 +250,110 @@ function selectParent(node, nodes) {
 }
 
 // ---------------------------------------------------------------------------
-// Global keybindings (zathura-style). More land in Phase 7.
+// In-page search (/, n, N)
+// ---------------------------------------------------------------------------
+
+let matches = [];
+let matchIdx = -1;
+
+function clearHighlights() {
+  preview()
+    .querySelectorAll("mark.search-hit")
+    .forEach((m) => m.replaceWith(document.createTextNode(m.textContent)));
+  preview().normalize();
+  matches = [];
+  matchIdx = -1;
+}
+
+function highlight(term) {
+  clearHighlights();
+  if (!term) return;
+  const lower = term.toLowerCase();
+  const walker = document.createTreeWalker(preview(), NodeFilter.SHOW_TEXT, null);
+  const textNodes = [];
+  while (walker.nextNode()) {
+    if (walker.currentNode.nodeValue.toLowerCase().includes(lower)) {
+      textNodes.push(walker.currentNode);
+    }
+  }
+  for (const node of textNodes) {
+    const text = node.nodeValue;
+    const frag = document.createDocumentFragment();
+    let i = 0;
+    let idx;
+    const low = text.toLowerCase();
+    while ((idx = low.indexOf(lower, i)) !== -1) {
+      if (idx > i) frag.appendChild(document.createTextNode(text.slice(i, idx)));
+      const mark = document.createElement("mark");
+      mark.className = "search-hit";
+      mark.textContent = text.slice(idx, idx + term.length);
+      frag.appendChild(mark);
+      matches.push(mark);
+      i = idx + term.length;
+    }
+    if (i < text.length) frag.appendChild(document.createTextNode(text.slice(i)));
+    node.replaceWith(frag);
+  }
+  $("#prompt-count").textContent = matches.length ? `${matches.length} matches` : "no matches";
+  if (matches.length) focusMatch(0);
+}
+
+function focusMatch(i) {
+  if (!matches.length) return;
+  if (matchIdx >= 0 && matches[matchIdx]) matches[matchIdx].classList.remove("current");
+  matchIdx = (i + matches.length) % matches.length;
+  const m = matches[matchIdx];
+  m.classList.add("current");
+  m.scrollIntoView({ block: "center" });
+  $("#prompt-count").textContent = `${matchIdx + 1}/${matches.length}`;
+}
+
+// ---------------------------------------------------------------------------
+// Prompt bar (shared by search and open)
+// ---------------------------------------------------------------------------
+
+let promptMode = null; // "search" | "open" | null
+
+function openPrompt(mode, label) {
+  promptMode = mode;
+  $("#prompt-label").textContent = label;
+  $("#prompt-count").textContent = "";
+  const input = $("#prompt-input");
+  input.value = "";
+  $("#prompt").classList.remove("hidden");
+  input.focus();
+}
+
+function closePrompt() {
+  promptMode = null;
+  $("#prompt").classList.add("hidden");
+  preview().focus();
+}
+
+$("#prompt-input").addEventListener("input", (e) => {
+  if (promptMode === "search") highlight(e.target.value);
+});
+
+$("#prompt-input").addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    if (promptMode === "search") clearHighlights();
+    closePrompt();
+    e.preventDefault();
+  } else if (e.key === "Enter") {
+    const val = e.target.value;
+    if (promptMode === "open") {
+      closePrompt();
+      if (val.trim()) openTarget(val.trim());
+    } else {
+      // keep highlights; leave search bar so n/N work
+      closePrompt();
+    }
+    e.preventDefault();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Global keybindings (zathura-style)
 // ---------------------------------------------------------------------------
 
 function isTyping(el) {
@@ -223,22 +363,73 @@ function isTyping(el) {
 window.addEventListener("keydown", (e) => {
   if (isTyping(e.target) || e.metaKey || e.ctrlKey || e.altKey) return;
 
-  if (e.key === "q") {
-    e.preventDefault();
-    invoke("quit");
-    return;
-  }
-
-  if (e.key === "Tab" && roots.length > 0) {
-    e.preventDefault();
-    showTree(treeEl().classList.contains("hidden"));
-    if (treeActive) renderTree();
-    return;
-  }
-
+  // Tree navigation owns j/k/h/l/Enter while the sidebar is focused.
   if (treeActive && !treeEl().classList.contains("hidden")) {
-    handleTreeKey(e);
+    if (["j", "k", "h", "l", "Enter", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(e.key)) {
+      handleTreeKey(e);
+      return;
+    }
   }
+
+  switch (e.key) {
+    case "q":
+      invoke("quit");
+      break;
+    case "Tab":
+      if (roots.length > 0) {
+        showTree(treeEl().classList.contains("hidden"));
+        if (treeActive) renderTree();
+      }
+      break;
+    case "j":
+    case "ArrowDown":
+      scrollBy(STEP);
+      break;
+    case "k":
+    case "ArrowUp":
+      scrollBy(-STEP);
+      break;
+    case "d":
+      scrollBy(preview().clientHeight / 2);
+      break;
+    case "u":
+      scrollBy(-preview().clientHeight / 2);
+      break;
+    case "g":
+      preview().scrollTo(0, 0);
+      break;
+    case "G":
+      preview().scrollTo(0, preview().scrollHeight);
+      break;
+    case "/":
+      openPrompt("search", "/");
+      break;
+    case "n":
+      if (matches.length) focusMatch(matchIdx + 1);
+      break;
+    case "N":
+      if (matches.length) focusMatch(matchIdx - 1);
+      break;
+    case "o":
+      openPrompt("open", "open:");
+      break;
+    case "r":
+      if (currentTarget) openTarget(currentTarget);
+      break;
+    case "+":
+    case "=":
+      setZoom(zoom + 0.1);
+      break;
+    case "-":
+      setZoom(zoom - 0.1);
+      break;
+    case "0":
+      setZoom(1.0);
+      break;
+    default:
+      return;
+  }
+  e.preventDefault();
 });
 
 window.addEventListener("DOMContentLoaded", start);

@@ -105,4 +105,17 @@ mod tests {
     fn whitespace_is_trimmed() {
         assert_eq!(Location::parse("  readme.md  "), Location::Local("readme.md".into()));
     }
+
+    // The four launch modes route correctly (dir-vs-file is decided at runtime).
+    #[test]
+    fn launch_modes_route_correctly() {
+        // 1. local file
+        assert_eq!(Location::parse("notes.md"), Location::Local("notes.md".into()));
+        // 2. remote file
+        assert_eq!(Location::parse("host:notes.md"), remote("host", "notes.md"));
+        // 3. remote dir (trailing slash preserved in path)
+        assert_eq!(Location::parse("host:notes/"), remote("host", "notes/"));
+        // 4. local dir
+        assert_eq!(Location::parse("./docs/"), Location::Local("./docs/".into()));
+    }
 }
