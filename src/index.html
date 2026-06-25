@@ -11,9 +11,12 @@
   <body>
     <div id="app">
       <nav id="tree" class="tree hidden" aria-label="File tree"></nav>
-      <article id="preview" class="markdown-body" tabindex="0">
-        <p class="loading">Loading…</p>
-      </article>
+      <div id="main">
+        <div id="buffers" class="buffers hidden" aria-label="Open buffers"></div>
+        <article id="preview" class="markdown-body" tabindex="0">
+          <p class="loading">Loading…</p>
+        </article>
+      </div>
     </div>
     <div id="prompt" class="prompt hidden">
       <span id="prompt-label"></span>

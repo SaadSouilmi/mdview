@@ -5,9 +5,123 @@ const $ = (sel) => document.querySelector(sel);
 const preview = () => $("#preview");
 const treeEl = () => $("#tree");
 const statusEl = () => $("#status");
+const bufBar = () => $("#buffers");
 
-let currentTarget = null; // re-openable target of the shown document
 let zoom = 1.0;
+
+// ---------------------------------------------------------------------------
+// Buffers: multiple open files, switch with 1-9 / [ ] , close with x
+// ---------------------------------------------------------------------------
+
+// buffer: { target, title, html, scrollTop }
+let buffers = [];
+let active = -1;
+
+function findBuffer(target) {
+  return buffers.findIndex((b) => b.target === target);
+}
+
+// Add a freshly opened document as a buffer (or focus it if already open).
+function addBuffer(doc) {
+  const target = doc.path || doc.title;
+  const existing = findBuffer(target);
+  if (existing !== -1) {
+    focusBuffer(existing);
+    return;
+  }
+  buffers.push({ target, title: doc.title || "mdview", html: doc.html, scrollTop: 0 });
+  active = buffers.length - 1;
+  paintActive(true);
+  renderBuffers();
+  // The backend started watching this file as part of `open`/`startup`.
+}
+
+function focusBuffer(i) {
+  if (i < 0 || i >= buffers.length || i === active) return;
+  if (active >= 0) buffers[active].scrollTop = preview().scrollTop;
+  active = i;
+  paintActive(false);
+  renderBuffers();
+  // Re-point the live-reload watcher at the now-focused file.
+  invoke("watch", { target: buffers[active].target });
+}
+
+function closeBuffer(i) {
+  if (i < 0 || i >= buffers.length) return;
+  buffers.splice(i, 1);
+  if (buffers.length === 0) {
+    active = -1;
+    preview().innerHTML = `<p class="loading">No open buffers. Press o to open a file, or Tab for the tree.</p>`;
+    renderBuffers();
+    updateStatus();
+    return;
+  }
+  active = Math.min(i, buffers.length - 1);
+  paintActive(false);
+  renderBuffers();
+  invoke("watch", { target: buffers[active].target });
+}
+
+function nextBuffer() {
+  if (buffers.length) focusBuffer((active + 1) % buffers.length);
+}
+function prevBuffer() {
+  if (buffers.length) focusBuffer((active - 1 + buffers.length) % buffers.length);
+}
+function gotoBuffer(n) {
+  if (n >= 1 && n <= buffers.length) focusBuffer(n - 1);
+}
+
+// Render the active buffer's HTML into the preview.
+function paintActive(scrollTop) {
+  const b = buffers[active];
+  preview().innerHTML = b.html;
+  document.title = b.title || "mdview";
+  applyZoom();
+  preview().scrollTo(0, scrollTop === true ? 0 : b.scrollTop || 0);
+  updateStatus();
+}
+
+function shortName(target) {
+  // Trailing path component, keep host: prefix if remote.
+  const name = target.split("/").pop() || target;
+  return name || target;
+}
+
+function renderBuffers() {
+  const bar = bufBar();
+  if (buffers.length === 0) {
+    bar.classList.add("hidden");
+    bar.innerHTML = "";
+    return;
+  }
+  bar.classList.remove("hidden");
+  bar.innerHTML = "";
+  buffers.forEach((b, i) => {
+    const tab = document.createElement("div");
+    tab.className = "buffer-tab" + (i === active ? " active" : "");
+    tab.title = b.target;
+
+    const idx = document.createElement("span");
+    idx.className = "idx";
+    idx.textContent = i + 1;
+
+    const label = document.createElement("span");
+    label.textContent = shortName(b.target);
+
+    const close = document.createElement("span");
+    close.className = "close";
+    close.textContent = "✕";
+    close.addEventListener("click", (e) => {
+      e.stopPropagation();
+      closeBuffer(i);
+    });
+
+    tab.append(idx, label, close);
+    tab.addEventListener("click", () => focusBuffer(i));
+    bar.appendChild(tab);
+  });
+}
 
 // ---------------------------------------------------------------------------
 // Startup
@@ -23,8 +137,13 @@ async function loadHighlightCss() {
 
 async function listenForChanges() {
   await listen("file-changed", (e) => {
+    const doc = e.payload;
+    if (active < 0) return;
+    // The watcher only tracks the active buffer; update it in place.
+    buffers[active].html = doc.html;
     const top = preview().scrollTop;
-    applyDocument(e.payload);
+    preview().innerHTML = doc.html;
+    if (doc.title) document.title = doc.title;
     preview().scrollTo(0, top);
   });
 }
@@ -44,7 +163,7 @@ async function start() {
   if (s.error) {
     showError(s.error);
   } else if (s.document) {
-    showDocument(s.document);
+    addBuffer(s.document);
   }
   if (s.treeRoot) {
     await initTree(s.treeRoot);
@@ -55,36 +174,40 @@ async function start() {
   updateStatus();
 }
 
-function applyDocument(doc) {
-  preview().innerHTML = doc.html;
-  if (doc.title) document.title = doc.title;
-  if (doc.path) currentTarget = doc.path;
-  applyZoom();
-}
-
-function showDocument(doc) {
-  applyDocument(doc);
-  preview().scrollTo(0, 0);
-  updateStatus();
-}
-
 function showError(msg) {
   preview().innerHTML = `<pre class="error">${msg}</pre>`;
   updateStatus();
 }
 
+// Open a target into a buffer (focus it if already open).
 async function openTarget(target, force = false) {
+  const existing = findBuffer(target);
+  if (existing !== -1) {
+    focusBuffer(existing);
+    return;
+  }
   try {
-    showDocument(await invoke("open", { target, force }));
+    addBuffer(await invoke("open", { target, force }));
   } catch (err) {
     const msg = String(err);
     if (msg.startsWith("TOO_LARGE:")) {
       const mb = (parseInt(msg.slice("TOO_LARGE:".length), 10) / (1024 * 1024)).toFixed(1);
-      if (confirm(`This file is ${mb} MB. Open it anyway?`)) {
-        openTarget(target, true);
-      }
+      if (confirm(`This file is ${mb} MB. Open it anyway?`)) openTarget(target, true);
       return;
     }
+    showError(err);
+  }
+}
+
+// Re-read and re-render the active buffer (manual refresh, r).
+async function refreshActive() {
+  if (active < 0) return;
+  const target = buffers[active].target;
+  try {
+    const doc = await invoke("open", { target, force: true });
+    buffers[active].html = doc.html;
+    paintActive(false);
+  } catch (err) {
     showError(err);
   }
 }
@@ -97,24 +220,21 @@ function updateStatus() {
   const p = preview();
   const range = p.scrollHeight - p.clientHeight;
   const pct = range > 1 ? Math.round((p.scrollTop / range) * 100) : 100;
-  const label = currentTarget || "mdview";
-  statusEl().innerHTML = `<span>${label}</span><span>${pct}%</span>`;
+  const label = active >= 0 ? buffers[active].target : "mdview";
+  const pos = buffers.length > 1 ? `${active + 1}/${buffers.length}  ·  ` : "";
+  statusEl().innerHTML = `<span>${label}</span><span>${pos}${pct}%</span>`;
 }
 
 // ---------------------------------------------------------------------------
-// Scrolling & zoom (preview is the scroll container)
+// Scrolling & zoom
 // ---------------------------------------------------------------------------
 
 const STEP = 64;
-
-function scrollBy(dy) {
-  preview().scrollBy(0, dy);
-}
+const scrollByPx = (dy) => preview().scrollBy(0, dy);
 
 function applyZoom() {
   preview().style.fontSize = `${(16 * zoom).toFixed(1)}px`;
 }
-
 function setZoom(z) {
   zoom = Math.min(3, Math.max(0.5, z));
   applyZoom();
@@ -320,7 +440,7 @@ function focusMatch(i) {
 // Prompt bar (shared by search and open)
 // ---------------------------------------------------------------------------
 
-let promptMode = null; // "search" | "open" | null
+let promptMode = null;
 
 function openPrompt(mode, label) {
   promptMode = mode;
@@ -353,7 +473,6 @@ $("#prompt-input").addEventListener("keydown", (e) => {
       closePrompt();
       if (val.trim()) openTarget(val.trim());
     } else {
-      // keep highlights; leave search bar so n/N work
       closePrompt();
     }
     e.preventDefault();
@@ -379,6 +498,13 @@ window.addEventListener("keydown", (e) => {
     }
   }
 
+  // Buffer jump: digits 1-9.
+  if (e.key >= "1" && e.key <= "9") {
+    gotoBuffer(parseInt(e.key, 10));
+    e.preventDefault();
+    return;
+  }
+
   switch (e.key) {
     case "q":
       invoke("quit");
@@ -389,19 +515,28 @@ window.addEventListener("keydown", (e) => {
         if (treeActive) renderTree();
       }
       break;
+    case "]":
+      nextBuffer();
+      break;
+    case "[":
+      prevBuffer();
+      break;
+    case "x":
+      if (active >= 0) closeBuffer(active);
+      break;
     case "j":
     case "ArrowDown":
-      scrollBy(STEP);
+      scrollByPx(STEP);
       break;
     case "k":
     case "ArrowUp":
-      scrollBy(-STEP);
+      scrollByPx(-STEP);
       break;
     case "d":
-      scrollBy(preview().clientHeight / 2);
+      scrollByPx(preview().clientHeight / 2);
       break;
     case "u":
-      scrollBy(-preview().clientHeight / 2);
+      scrollByPx(-preview().clientHeight / 2);
       break;
     case "g":
       preview().scrollTo(0, 0);
@@ -422,7 +557,7 @@ window.addEventListener("keydown", (e) => {
       openPrompt("open", "open:");
       break;
     case "r":
-      if (currentTarget) openTarget(currentTarget);
+      refreshActive();
       break;
     case "+":
     case "=":

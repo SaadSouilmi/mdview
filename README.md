@@ -11,6 +11,9 @@ installed on the remote**.
 > or compiling the markdown to HTML first. Just `mdview file.md` and a window pops
 > up. It scratches my own itch; use it if it scratches yours.
 
+<!-- Save a screenshot to docs/screenshot.png and uncomment the line below: -->
+<!-- ![mdview](docs/screenshot.png) -->
+
 ## Features
 
 - VSCode-like rendering (GitHub-Flavored Markdown via `comrak`) with
@@ -42,10 +45,16 @@ mdview                          # empty window; press o to open
 | `g` / `G` | top / bottom |
 | `/`, `n` / `N` | search, next / previous match |
 | `+` / `-` / `0` | zoom in / out / reset |
+| `1`–`9` | jump to buffer N |
+| `[` / `]` | previous / next buffer |
+| `x` | close current buffer |
 | `Tab` | toggle file tree |
 | `o` | open a file/folder by path |
 | `r` | refresh current file |
 | `q` | quit |
+
+Open several files and they become **buffers** — a tab strip appears across the
+top; switch with the number keys or `[` / `]`.
 
 In the tree: `j`/`k` move, `l`/`h` expand/collapse, `Enter` opens.
 

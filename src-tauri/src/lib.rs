@@ -305,6 +305,13 @@ async fn list_dir(target: String) -> Result<Vec<EntryDto>, String> {
         .map_err(|e| e.to_string())?
 }
 
+/// Point the live-reload watcher at `target` (used when switching buffers
+/// to a file whose HTML the frontend already has cached).
+#[tauri::command]
+fn watch(app: AppHandle, target: String) {
+    start_watch(app, target);
+}
+
 /// Exit the application (bound to `q` in the frontend, zathura-style).
 #[tauri::command]
 fn quit(app: tauri::AppHandle) {
@@ -321,6 +328,7 @@ pub fn run() {
             open,
             startup,
             list_dir,
+            watch,
             quit
         ])
         .run(tauri::generate_context!())
