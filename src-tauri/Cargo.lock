@@ -2178,6 +2178,7 @@ dependencies = [
  "comrak",
  "serde",
  "serde_json",
+ "syntect",
  "tauri",
  "tauri-build",
  "tauri-plugin-opener",

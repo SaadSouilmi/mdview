@@ -66,6 +66,12 @@ fn render_markdown(text: &str) -> String {
     render::to_html(text)
 }
 
+/// CSS for syntax-highlighted code blocks (light + dark), injected once at load.
+#[tauri::command]
+fn highlight_css() -> String {
+    render::highlight_css()
+}
+
 /// Open and render a target (file path or `host:path`).
 #[tauri::command]
 fn open(target: &str) -> Result<Document, String> {
@@ -93,6 +99,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
             render_markdown,
+            highlight_css,
             open,
             load_initial,
             quit

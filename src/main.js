@@ -2,8 +2,18 @@ const { invoke } = window.__TAURI__.core;
 
 const preview = () => document.querySelector("#preview");
 
+// Inject the syntax-highlight palette (light + dark) once at startup.
+async function loadHighlightCss() {
+  try {
+    document.querySelector("#highlight-css").textContent = await invoke("highlight_css");
+  } catch {
+    /* highlighting is non-essential; ignore if it fails */
+  }
+}
+
 // Render whatever the backend resolves from the CLI target (or the welcome doc).
 async function loadInitial() {
+  await loadHighlightCss();
   try {
     const doc = await invoke("load_initial");
     showDocument(doc);
