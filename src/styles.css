@@ -333,6 +333,12 @@ mark.search-hit.current {
   margin: 1.5em 0;
 }
 
+/* Scale images to fit the content width; never upscale or overflow. */
+.markdown-body img {
+  max-width: 100%;
+  height: auto;
+}
+
 .markdown-body .error {
   color: #d1242f;
   white-space: pre-wrap;
