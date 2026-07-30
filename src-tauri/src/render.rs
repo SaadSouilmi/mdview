@@ -27,6 +27,9 @@ fn gfm_options() -> Options<'static> {
     options.extension.autolink = true;
     options.extension.footnotes = true;
     options.extension.tagfilter = true;
+    // Math: `$...$` / `$$...$$` -> <span data-math-style>, rendered by KaTeX
+    // in the frontend.
+    options.extension.math_dollars = true;
     options.render.unsafe_ = false;
     options
 }
@@ -121,6 +124,24 @@ mod tests {
     #[test]
     fn empty_input_is_empty_output() {
         assert_eq!(to_html("").trim(), "");
+    }
+
+    #[test]
+    fn inline_math_gets_math_style_span() {
+        let html = to_html("Euler: $e^{i\\pi}+1=0$ is neat.");
+        assert!(
+            html.contains("data-math-style=\"inline\""),
+            "expected inline math span, got: {html}"
+        );
+    }
+
+    #[test]
+    fn display_math_gets_display_style() {
+        let html = to_html("$$\\int_0^1 x\\,dx = \\tfrac12$$");
+        assert!(
+            html.contains("data-math-style=\"display\""),
+            "expected display math, got: {html}"
+        );
     }
 
     #[test]

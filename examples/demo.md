@@ -51,6 +51,13 @@ def fib(n: int) -> int:
     return a
 ```
 
+## Math (KaTeX)
+
+Inline math like $e^{i\pi} + 1 = 0$ renders in the flow of text, and display
+math gets its own centered line:
+
+$$\int_{-\infty}^{\infty} e^{-x^2}\,dx = \sqrt{\pi}$$
+
 ## Tables
 
 | Feature        | Status      | Notes                        |

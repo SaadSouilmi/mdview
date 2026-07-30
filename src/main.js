@@ -73,10 +73,32 @@ function gotoBuffer(n) {
 }
 
 // Render the active buffer's HTML into the preview.
+// Typeset any $…$ / $$…$$ that comrak marked with data-math-style, using KaTeX.
+// Escaped literal text comes back raw via textContent. Errors render in place
+// (throwOnError:false) so one bad formula doesn't blank the doc.
+function renderMath() {
+  if (typeof katex === "undefined") return;
+  preview()
+    .querySelectorAll("[data-math-style]")
+    .forEach((el) => {
+      if (el.dataset.mathDone) return;
+      try {
+        katex.render(el.textContent, el, {
+          displayMode: el.getAttribute("data-math-style") === "display",
+          throwOnError: false,
+        });
+        el.dataset.mathDone = "1";
+      } catch {
+        /* leave the raw text if KaTeX chokes */
+      }
+    });
+}
+
 function paintActive(scrollTop) {
   const b = buffers[active];
   preview().innerHTML = b.html;
   document.title = b.title || "mdview";
+  renderMath();
   applyZoom();
   preview().scrollTo(0, scrollTop === true ? 0 : b.scrollTop || 0);
   updateStatus();
@@ -143,6 +165,7 @@ async function listenForChanges() {
     buffers[active].html = doc.html;
     const top = preview().scrollTop;
     preview().innerHTML = doc.html;
+    renderMath();
     if (doc.title) document.title = doc.title;
     preview().scrollTo(0, top);
   });
