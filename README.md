@@ -22,6 +22,8 @@ installed on the remote**.
 - Lazy file-tree sidebar for browsing directories (local or remote).
 - Renders embedded images — local **and** remote ones are read through the same
   SSH/SFTP path and inlined, so they show up over SSH too.
+- Renders math with KaTeX: inline `$…$` and display `$$…$$` (vendored locally,
+  works offline).
 - Live reload: edit in your own editor, the preview updates itself.
 - Keyboard-driven, zathura-style.
 
