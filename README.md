@@ -24,6 +24,8 @@ installed on the remote**.
   SSH/SFTP path and inlined, so they show up over SSH too.
 - Renders math with KaTeX: inline `$…$` and display `$$…$$` (vendored locally,
   works offline).
+- Views **PDFs** too (via PDF.js, loaded only when you open one) — including
+  remote PDFs over SSH, without copying them down first.
 - Live reload: edit in your own editor, the preview updates itself.
 - Keyboard-driven, zathura-style.
 
