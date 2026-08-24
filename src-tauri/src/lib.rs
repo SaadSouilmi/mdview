@@ -15,26 +15,47 @@ use tauri::{AppHandle, Emitter};
 /// Generation counter: each new open supersedes prior watchers.
 static WATCH_GEN: AtomicU64 = AtomicU64::new(0);
 
-/// A rendered document handed to the frontend.
+/// A document handed to the frontend: either rendered markdown HTML, or a PDF
+/// delivered as base64 for the frontend to render with PDF.js.
 #[derive(Serialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
 struct Document {
-    /// Rendered HTML fragment.
+    /// "markdown" or "pdf".
+    kind: String,
+    /// Rendered HTML fragment (markdown only; empty for PDFs).
     html: String,
+    /// Base64-encoded file bytes (PDFs only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pdf_base64: Option<String>,
     /// Short title (file name) for the window/status line.
     title: String,
     /// Human-readable path shown in the UI.
     path: String,
 }
 
+impl Document {
+    fn markdown(html: String, title: String, path: String) -> Self {
+        Document { kind: "markdown".into(), html, pdf_base64: None, title, path }
+    }
+    fn pdf(base64: String, title: String, path: String) -> Self {
+        Document { kind: "pdf".into(), html: String::new(), pdf_base64: Some(base64), title, path }
+    }
+}
+
 /// Markdown shown when mdview is launched with no target.
 const WELCOME: &str = include_str!("../welcome.md");
 
 fn welcome_document() -> Document {
-    Document {
-        html: render::to_html(WELCOME),
-        title: "mdview".to_string(),
-        path: String::new(),
-    }
+    Document::markdown(render::to_html(WELCOME), "mdview".to_string(), String::new())
+}
+
+fn is_pdf(name: &str) -> bool {
+    name.to_lowercase().ends_with(".pdf")
+}
+
+fn base64_encode(bytes: &[u8]) -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
 /// Files larger than this require explicit confirmation before loading.
@@ -65,6 +86,9 @@ fn open_location(target: &str, force: bool) -> Result<Document, String> {
                 .and_then(|s| s.to_str())
                 .unwrap_or("mdview")
                 .to_string();
+            if is_pdf(&path_str) {
+                return Ok(Document::pdf(base64_encode(&bytes), title, path_str));
+            }
             let text = decode(bytes, &path_str)?;
             // Resolve images relative to the file's own directory.
             let base = std::path::Path::new(&path_str)
@@ -76,7 +100,7 @@ fn open_location(target: &str, force: bool) -> Result<Document, String> {
                 let joined = base.join(url);
                 inline_image(url, &src, &joined.to_string_lossy())
             });
-            Ok(Document { html, title, path: path_str })
+            Ok(Document::markdown(html, title, path_str))
         }
         Location::Remote { host, path } => {
             let src = ssh::get_or_connect(&host).map_err(|e| e.to_string())?;
@@ -88,6 +112,9 @@ fn open_location(target: &str, force: bool) -> Result<Document, String> {
                 .unwrap_or(&host)
                 .to_string();
             let display = format!("{host}:{path}");
+            if is_pdf(&path) {
+                return Ok(Document::pdf(base64_encode(&bytes), title, display));
+            }
             let text = decode(bytes, &display)?;
             // Resolve images relative to the remote file's directory.
             let base = path
@@ -98,7 +125,7 @@ fn open_location(target: &str, force: bool) -> Result<Document, String> {
                 let joined = join_unix(&base, url);
                 inline_image(url, src.as_ref(), &joined)
             });
-            Ok(Document { html, title, path: display })
+            Ok(Document::markdown(html, title, display))
         }
     }
 }
@@ -450,6 +477,30 @@ mod tests {
         assert!(doc2.html.contains("https://example.com/p.png"));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pdf_target_returns_base64_pdf_document() {
+        let mut p = std::env::temp_dir();
+        p.push(format!("mdview-pdf-{}.pdf", std::process::id()));
+        // Content need not be a real PDF; open_location keys off the extension.
+        std::fs::write(&p, b"%PDF-1.4 fake bytes").unwrap();
+        let doc = open_location(&p.to_string_lossy(), false).unwrap();
+        assert_eq!(doc.kind, "pdf");
+        assert!(doc.pdf_base64.is_some());
+        assert!(doc.html.is_empty());
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn markdown_document_has_markdown_kind() {
+        let mut p = std::env::temp_dir();
+        p.push(format!("mdview-kind-{}.md", std::process::id()));
+        std::fs::write(&p, "# hi").unwrap();
+        let doc = open_location(&p.to_string_lossy(), false).unwrap();
+        assert_eq!(doc.kind, "markdown");
+        assert!(doc.pdf_base64.is_none());
+        let _ = std::fs::remove_file(&p);
     }
 
     #[test]

@@ -339,6 +339,21 @@ mark.search-hit.current {
   height: auto;
 }
 
+/* PDF view: stacked page canvases, centered, continuous scroll. */
+.pdf-view {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1rem;
+  padding: 1.5rem 1rem 4rem;
+}
+.pdf-page {
+  max-width: 100%;
+  height: auto;
+  background: #fff;
+  box-shadow: 0 1px 8px rgba(0, 0, 0, 0.25);
+}
+
 .markdown-body .error {
   color: #d1242f;
   white-space: pre-wrap;

@@ -22,14 +22,25 @@ function findBuffer(target) {
 }
 
 // Add a freshly opened document as a buffer (or focus it if already open).
-function addBuffer(doc) {
+// PDFs render once into a DOM node (kept on the buffer so tab switches don't
+// re-render); markdown keeps its HTML string.
+async function addBuffer(doc) {
   const target = doc.path || doc.title;
   const existing = findBuffer(target);
   if (existing !== -1) {
     focusBuffer(existing);
     return;
   }
-  buffers.push({ target, title: doc.title || "mdview", html: doc.html, scrollTop: 0 });
+  const buf = {
+    target,
+    title: doc.title || "mdview",
+    kind: doc.kind || "markdown",
+    html: doc.html || "",
+    node: null,
+    scrollTop: 0,
+  };
+  if (buf.kind === "pdf") buf.node = await renderPdf(doc.pdfBase64);
+  buffers.push(buf);
   active = buffers.length - 1;
   paintActive(true);
   renderBuffers();
@@ -72,6 +83,56 @@ function gotoBuffer(n) {
   if (n >= 1 && n <= buffers.length) focusBuffer(n - 1);
 }
 
+// --- PDF rendering (PDF.js, loaded lazily on first PDF open) ---------------
+
+let pdfjsLib = null;
+
+async function ensurePdfjs() {
+  if (!pdfjsLib) {
+    pdfjsLib = await import("./pdfjs/pdf.mjs");
+    pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
+      "./pdfjs/pdf.worker.mjs",
+      import.meta.url
+    ).href;
+  }
+  return pdfjsLib;
+}
+
+function base64ToUint8(b64) {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+
+// Render a base64 PDF into a scrollable container of page canvases.
+async function renderPdf(base64) {
+  const container = document.createElement("div");
+  container.className = "pdf-view";
+  try {
+    const lib = await ensurePdfjs();
+    const pdf = await lib.getDocument({ data: base64ToUint8(base64) }).promise;
+    const dpr = window.devicePixelRatio || 1;
+    for (let n = 1; n <= pdf.numPages; n++) {
+      const page = await pdf.getPage(n);
+      const viewport = page.getViewport({ scale: 1.5 });
+      const canvas = document.createElement("canvas");
+      canvas.className = "pdf-page";
+      const ctx = canvas.getContext("2d");
+      canvas.width = viewport.width * dpr;
+      canvas.height = viewport.height * dpr;
+      canvas.style.width = `${viewport.width}px`;
+      canvas.style.height = `${viewport.height}px`;
+      ctx.scale(dpr, dpr);
+      container.appendChild(canvas);
+      await page.render({ canvasContext: ctx, viewport }).promise;
+    }
+  } catch (e) {
+    container.innerHTML = `<pre class="error">Failed to render PDF: ${e}</pre>`;
+  }
+  return container;
+}
+
 // Render the active buffer's HTML into the preview.
 // Typeset any $…$ / $$…$$ that comrak marked with data-math-style, using KaTeX.
 // Escaped literal text comes back raw via textContent. Errors render in place
@@ -96,9 +157,13 @@ function renderMath() {
 
 function paintActive(scrollTop) {
   const b = buffers[active];
-  preview().innerHTML = b.html;
+  if (b.kind === "pdf" && b.node) {
+    preview().replaceChildren(b.node);
+  } else {
+    preview().innerHTML = b.html;
+    renderMath();
+  }
   document.title = b.title || "mdview";
-  renderMath();
   applyZoom();
   preview().scrollTo(0, scrollTop === true ? 0 : b.scrollTop || 0);
   updateStatus();
@@ -158,14 +223,23 @@ async function loadHighlightCss() {
 }
 
 async function listenForChanges() {
-  await listen("file-changed", (e) => {
+  await listen("file-changed", async (e) => {
     const doc = e.payload;
     if (active < 0) return;
     // The watcher only tracks the active buffer; update it in place.
-    buffers[active].html = doc.html;
+    const b = buffers[active];
     const top = preview().scrollTop;
-    preview().innerHTML = doc.html;
-    renderMath();
+    if (doc.kind === "pdf") {
+      b.kind = "pdf";
+      b.node = await renderPdf(doc.pdfBase64);
+      preview().replaceChildren(b.node);
+    } else {
+      b.kind = "markdown";
+      b.html = doc.html;
+      b.node = null;
+      preview().innerHTML = doc.html;
+      renderMath();
+    }
     if (doc.title) document.title = doc.title;
     preview().scrollTo(0, top);
   });
@@ -186,7 +260,7 @@ async function start() {
   if (s.error) {
     showError(s.error);
   } else if (s.document) {
-    addBuffer(s.document);
+    await addBuffer(s.document);
   }
   if (s.treeRoot) {
     await initTree(s.treeRoot);
@@ -210,7 +284,7 @@ async function openTarget(target, force = false) {
     return;
   }
   try {
-    addBuffer(await invoke("open", { target, force }));
+    await addBuffer(await invoke("open", { target, force }));
   } catch (err) {
     const msg = String(err);
     if (msg.startsWith("TOO_LARGE:")) {
@@ -228,7 +302,15 @@ async function refreshActive() {
   const target = buffers[active].target;
   try {
     const doc = await invoke("open", { target, force: true });
-    buffers[active].html = doc.html;
+    const b = buffers[active];
+    b.kind = doc.kind;
+    if (doc.kind === "pdf") {
+      b.html = "";
+      b.node = await renderPdf(doc.pdfBase64);
+    } else {
+      b.html = doc.html;
+      b.node = null;
+    }
     paintActive(false);
   } catch (err) {
     showError(err);
@@ -310,7 +392,8 @@ function renderTree() {
     row.style.paddingLeft = `${0.5 + n.depth * 0.9}rem`;
     const icon = n.isDir ? (n.expanded ? "▾ " : "▸ ") : "  ";
     row.textContent = icon + n.name;
-    if (!n.isDir && !n.isMarkdown) row.classList.add("dimmed");
+    const previewable = n.isMarkdown || n.name.toLowerCase().endsWith(".pdf");
+    if (!n.isDir && !previewable) row.classList.add("dimmed");
     row.addEventListener("click", async () => {
       selected = i;
       await activate(n);
