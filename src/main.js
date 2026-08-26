@@ -592,14 +592,15 @@ function focusMatch(i) {
 
 let promptMode = null;
 
-function openPrompt(mode, label) {
+function openPrompt(mode, label, prefill = "") {
   promptMode = mode;
   $("#prompt-label").textContent = label;
   $("#prompt-count").textContent = "";
   const input = $("#prompt-input");
-  input.value = "";
+  input.value = prefill;
   $("#prompt").classList.remove("hidden");
   input.focus();
+  input.select();
 }
 
 function closePrompt() {
@@ -618,16 +619,44 @@ $("#prompt-input").addEventListener("keydown", (e) => {
     closePrompt();
     e.preventDefault();
   } else if (e.key === "Enter") {
-    const val = e.target.value;
-    if (promptMode === "open") {
-      closePrompt();
-      if (val.trim()) openTarget(val.trim());
-    } else {
-      closePrompt();
-    }
+    const val = e.target.value.trim();
+    const mode = promptMode;
+    closePrompt();
+    if (mode === "open" && val) openTarget(val);
+    else if (mode === "save" && val) saveActiveTo(val);
     e.preventDefault();
   }
 });
+
+// Save/download the active buffer's file to a local path.
+async function saveActiveTo(dest) {
+  if (active < 0) return;
+  try {
+    const saved = await invoke("download", { target: buffers[active].target, dest });
+    flashStatus(`✓ saved to ${saved}`);
+  } catch (err) {
+    flashStatus(`✗ ${err}`);
+  }
+}
+
+// Filename portion of a target ("host:notes/f.md" -> "f.md").
+function baseName(target) {
+  let name = target.split("/").pop() || target;
+  if (name.includes(":")) name = name.split(":").pop();
+  return name || "download";
+}
+
+function promptSave() {
+  if (active < 0) return;
+  openPrompt("save", "save to:", `~/Downloads/${baseName(buffers[active].target)}`);
+}
+
+let flashTimer = null;
+function flashStatus(msg) {
+  statusEl().innerHTML = `<span>${msg}</span>`;
+  if (flashTimer) clearTimeout(flashTimer);
+  flashTimer = setTimeout(updateStatus, 4000);
+}
 
 // ---------------------------------------------------------------------------
 // Global keybindings (zathura-style)
@@ -705,6 +734,9 @@ window.addEventListener("keydown", (e) => {
       break;
     case "o":
       openPrompt("open", "open:");
+      break;
+    case "s":
+      promptSave();
       break;
     case "r":
       refreshActive();

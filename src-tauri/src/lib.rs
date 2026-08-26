@@ -274,6 +274,73 @@ fn list_target(target: &str) -> Result<Vec<EntryDto>, String> {
     }
 }
 
+/// Read a target's raw bytes plus its file name. Blocking.
+fn read_target_bytes(target: &str) -> Result<(Vec<u8>, String), String> {
+    match Location::parse(target) {
+        Location::Local(p) => {
+            let bytes = LocalSource::new()
+                .read_file(&p.to_string_lossy())
+                .map_err(|e| e.to_string())?;
+            let name = p
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("download")
+                .to_string();
+            Ok((bytes, name))
+        }
+        Location::Remote { host, path } => {
+            let bytes = ssh::get_or_connect(&host)
+                .map_err(|e| e.to_string())?
+                .read_file(&path)
+                .map_err(|e| e.to_string())?;
+            let name = path
+                .rsplit('/')
+                .next()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("download")
+                .to_string();
+            Ok((bytes, name))
+        }
+    }
+}
+
+/// Expand a leading `~` to the user's home directory.
+fn expand_tilde(path: &str) -> std::path::PathBuf {
+    if path == "~" {
+        return dirs::home_dir().unwrap_or_default();
+    }
+    if let Some(rest) = path.strip_prefix("~/") {
+        if let Some(home) = dirs::home_dir() {
+            return home.join(rest);
+        }
+    }
+    std::path::PathBuf::from(path)
+}
+
+/// Resolve a save destination: a directory (or trailing `/`) gets `file_name`
+/// appended; anything else is treated as the full target path.
+fn resolve_dest(dest: &str, file_name: &str) -> std::path::PathBuf {
+    let expanded = expand_tilde(dest);
+    if dest.ends_with('/') || expanded.is_dir() {
+        expanded.join(file_name)
+    } else {
+        expanded
+    }
+}
+
+/// Save a target's bytes to a local path (scp-style download for remote files).
+fn download_target(target: &str, dest: &str) -> Result<String, String> {
+    let (bytes, file_name) = read_target_bytes(target)?;
+    let dest_path = resolve_dest(dest, &file_name);
+    if let Some(parent) = dest_path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+    }
+    std::fs::write(&dest_path, &bytes)
+        .map_err(|e| format!("cannot write {}: {e}", dest_path.display()))?;
+    Ok(dest_path.to_string_lossy().to_string())
+}
+
 /// Stat a target (file or dir). Blocking.
 fn stat_target(target: &str) -> Result<FileStat, String> {
     match Location::parse(target) {
@@ -401,6 +468,14 @@ fn watch(app: AppHandle, target: String) {
     start_watch(app, target);
 }
 
+/// Save a target (local or remote) to a local path; returns the saved path.
+#[tauri::command]
+async fn download(target: String, dest: String) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || download_target(&target, &dest))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 /// Exit the application (bound to `q` in the frontend, zathura-style).
 #[tauri::command]
 fn quit(app: tauri::AppHandle) {
@@ -418,6 +493,7 @@ pub fn run() {
             startup,
             list_dir,
             watch,
+            download,
             quit
         ])
         .run(tauri::generate_context!())
@@ -498,6 +574,40 @@ mod tests {
         assert!(doc.pdf_base64.is_some());
         assert!(doc.html.is_empty());
         let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn download_writes_bytes_to_dest_dir() {
+        let mut dir = std::env::temp_dir();
+        dir.push(format!("mdview-dl-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("note.md");
+        std::fs::write(&src, b"hello download").unwrap();
+        let dest_dir = dir.join("out");
+        std::fs::create_dir_all(&dest_dir).unwrap();
+
+        // Dest is a directory -> file name appended.
+        let saved = download_target(
+            &src.to_string_lossy(),
+            &format!("{}/", dest_dir.to_string_lossy()),
+        )
+        .unwrap();
+        assert!(saved.ends_with("note.md"), "saved to {saved}");
+        assert_eq!(std::fs::read(&saved).unwrap(), b"hello download");
+
+        // Dest is a full file path -> used as-is.
+        let explicit = dest_dir.join("renamed.md").to_string_lossy().to_string();
+        let saved2 = download_target(&src.to_string_lossy(), &explicit).unwrap();
+        assert_eq!(saved2, explicit);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_dest_appends_filename_for_trailing_slash() {
+        let p = resolve_dest("/tmp/somewhere/", "f.pdf");
+        assert!(p.ends_with("f.pdf"));
+        assert_eq!(resolve_dest("/tmp/exact.pdf", "f.pdf").to_string_lossy(), "/tmp/exact.pdf");
     }
 
     #[test]

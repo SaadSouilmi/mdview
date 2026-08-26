@@ -57,6 +57,7 @@ mdview                          # empty window; press o to open
 | `x` | close current buffer |
 | `Tab` | toggle file tree |
 | `o` | open a file/folder by path |
+| `s` | save/download the current file to a local path (scp for remote) |
 | `r` | refresh current file |
 | `R` | rescan the file tree for new/removed files (keeps open buffers) |
 | `q` | quit |
