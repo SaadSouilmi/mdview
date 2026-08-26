@@ -56,6 +56,7 @@ mdview                          # empty window; press o to open
 | `Tab` | toggle file tree |
 | `o` | open a file/folder by path |
 | `r` | refresh current file |
+| `R` | rescan the file tree for new/removed files (keeps open buffers) |
 | `q` | quit |
 
 Open several files and they become **buffers** — a tab strip appears across the

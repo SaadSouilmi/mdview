@@ -352,8 +352,10 @@ function setZoom(z) {
 let roots = [];
 let selected = 0;
 let treeActive = false;
+let treeRoot = null;
 
 async function initTree(rootTarget) {
+  treeRoot = rootTarget;
   try {
     roots = (await invoke("list_dir", { target: rootTarget })).map((e) => toNode(e, 0));
   } catch (err) {
@@ -363,6 +365,48 @@ async function initTree(rootTarget) {
   selected = 0;
   renderTree();
   showTree(true);
+}
+
+// Re-scan the tree from disk (picks up new/removed files) while preserving
+// which folders are expanded and the current selection. Open buffers are
+// untouched.
+async function refreshTree() {
+  if (!treeRoot) return;
+  const expanded = new Set();
+  const collect = (nodes) =>
+    nodes.forEach((n) => {
+      if (n.isDir && n.expanded) {
+        expanded.add(n.target);
+        if (n.children) collect(n.children);
+      }
+    });
+  collect(roots);
+  const selectedTarget = visibleNodes()[selected]?.target;
+
+  roots = await buildLevel(treeRoot, 0, expanded);
+
+  const vis = visibleNodes();
+  const idx = vis.findIndex((n) => n.target === selectedTarget);
+  selected = idx >= 0 ? idx : 0;
+  renderTree();
+}
+
+// Rebuild one directory level, recursing into folders that were expanded.
+async function buildLevel(target, depth, expanded) {
+  let entries;
+  try {
+    entries = await invoke("list_dir", { target });
+  } catch {
+    return [];
+  }
+  const nodes = entries.map((e) => toNode(e, depth));
+  for (const n of nodes) {
+    if (n.isDir && expanded.has(n.target)) {
+      n.children = await buildLevel(n.target, depth + 1, expanded);
+      n.expanded = true;
+    }
+  }
+  return nodes;
 }
 
 function toNode(entry, depth) {
@@ -664,6 +708,9 @@ window.addEventListener("keydown", (e) => {
       break;
     case "r":
       refreshActive();
+      break;
+    case "R":
+      refreshTree();
       break;
     case "+":
     case "=":
