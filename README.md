@@ -26,6 +26,8 @@ installed on the remote**.
   works offline).
 - Views **PDFs** too (via PDF.js, loaded only when you open one) — including
   remote PDFs over SSH, without copying them down first.
+- Opens plain text files as raw text — only `.md`/`.markdown` get the markdown
+  treatment, so a `.txt`, log, or config file shows verbatim.
 - Live reload: edit in your own editor, the preview updates itself.
 - Keyboard-driven, zathura-style.
 

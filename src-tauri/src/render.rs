@@ -68,6 +68,16 @@ pub fn to_html_with_images(
     String::from_utf8(out).unwrap_or_default()
 }
 
+/// Render plain text verbatim (HTML-escaped, in a `<pre>`), for non-markdown
+/// files. No markdown interpretation, no syntax highlighting — just the text.
+pub fn to_raw(text: &str) -> String {
+    let escaped = text
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    format!("<pre class=\"raw-text\">{escaped}</pre>")
+}
+
 /// The CSS that colors the highlighted code classes, light + dark.
 ///
 /// Generated from syntect themes once and injected by the frontend. The dark
@@ -124,6 +134,17 @@ mod tests {
     #[test]
     fn empty_input_is_empty_output() {
         assert_eq!(to_html("").trim(), "");
+    }
+
+    #[test]
+    fn raw_text_is_verbatim_and_escaped() {
+        let html = to_raw("# not a heading\n<b>literal</b>");
+        assert!(html.contains("<pre class=\"raw-text\">"));
+        // Markdown is NOT interpreted...
+        assert!(!html.contains("<h1>"), "raw should not render markdown: {html}");
+        assert!(html.contains("# not a heading"));
+        // ...and HTML is escaped, not injected.
+        assert!(html.contains("&lt;b&gt;literal&lt;/b&gt;"), "got: {html}");
     }
 
     #[test]

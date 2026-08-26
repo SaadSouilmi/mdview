@@ -358,3 +358,14 @@ mark.search-hit.current {
   color: #d1242f;
   white-space: pre-wrap;
 }
+
+/* Raw text view (non-markdown text files): verbatim, no code-block box. */
+.markdown-body pre.raw-text {
+  background: transparent;
+  padding: 0;
+  border-radius: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 90%;
+  line-height: 1.5;
+}

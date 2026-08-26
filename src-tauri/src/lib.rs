@@ -90,16 +90,20 @@ fn open_location(target: &str, force: bool) -> Result<Document, String> {
                 return Ok(Document::pdf(base64_encode(&bytes), title, path_str));
             }
             let text = decode(bytes, &path_str)?;
-            // Resolve images relative to the file's own directory.
-            let base = std::path::Path::new(&path_str)
-                .parent()
-                .map(|p| p.to_path_buf())
-                .unwrap_or_default();
-            let src = LocalSource::new();
-            let html = render::to_html_with_images(&text, |url| {
-                let joined = base.join(url);
-                inline_image(url, &src, &joined.to_string_lossy())
-            });
+            let html = if is_markdown(&path_str) {
+                // Resolve images relative to the file's own directory.
+                let base = std::path::Path::new(&path_str)
+                    .parent()
+                    .map(|p| p.to_path_buf())
+                    .unwrap_or_default();
+                let src = LocalSource::new();
+                render::to_html_with_images(&text, |url| {
+                    let joined = base.join(url);
+                    inline_image(url, &src, &joined.to_string_lossy())
+                })
+            } else {
+                render::to_raw(&text)
+            };
             Ok(Document::markdown(html, title, path_str))
         }
         Location::Remote { host, path } => {
@@ -116,15 +120,19 @@ fn open_location(target: &str, force: bool) -> Result<Document, String> {
                 return Ok(Document::pdf(base64_encode(&bytes), title, display));
             }
             let text = decode(bytes, &display)?;
-            // Resolve images relative to the remote file's directory.
-            let base = path
-                .rsplit_once('/')
-                .map(|(dir, _)| dir.to_string())
-                .unwrap_or_default();
-            let html = render::to_html_with_images(&text, |url| {
-                let joined = join_unix(&base, url);
-                inline_image(url, src.as_ref(), &joined)
-            });
+            let html = if is_markdown(&path) {
+                // Resolve images relative to the remote file's directory.
+                let base = path
+                    .rsplit_once('/')
+                    .map(|(dir, _)| dir.to_string())
+                    .unwrap_or_default();
+                render::to_html_with_images(&text, |url| {
+                    let joined = join_unix(&base, url);
+                    inline_image(url, src.as_ref(), &joined)
+                })
+            } else {
+                render::to_raw(&text)
+            };
             Ok(Document::markdown(html, title, display))
         }
     }
@@ -489,6 +497,18 @@ mod tests {
         assert_eq!(doc.kind, "pdf");
         assert!(doc.pdf_base64.is_some());
         assert!(doc.html.is_empty());
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn non_markdown_text_file_shows_raw() {
+        let mut p = std::env::temp_dir();
+        p.push(format!("mdview-raw-{}.txt", std::process::id()));
+        std::fs::write(&p, "# not a heading\njust text").unwrap();
+        let doc = open_location(&p.to_string_lossy(), false).unwrap();
+        assert_eq!(doc.kind, "markdown"); // still HTML the frontend injects
+        assert!(doc.html.contains("raw-text"), "expected raw pre: {}", doc.html);
+        assert!(!doc.html.contains("<h1>"), "should not render markdown");
         let _ = std::fs::remove_file(&p);
     }
 
