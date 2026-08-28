@@ -667,6 +667,13 @@ function isTyping(el) {
 }
 
 window.addEventListener("keydown", (e) => {
+  // Cmd/Ctrl + 1-9 -> jump to tab N (browser-style), even from an input.
+  if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key >= "1" && e.key <= "9") {
+    gotoBuffer(parseInt(e.key, 10));
+    e.preventDefault();
+    return;
+  }
+
   if (isTyping(e.target) || e.metaKey || e.ctrlKey || e.altKey) return;
 
   // Tree navigation owns j/k/h/l/Enter while the sidebar is focused.

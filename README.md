@@ -52,7 +52,7 @@ mdview                          # empty window; press o to open
 | `g` / `G` | top / bottom |
 | `/`, `n` / `N` | search, next / previous match |
 | `+` / `-` / `0` | zoom in / out / reset |
-| `1`–`9` | jump to buffer N |
+| `1`–`9` or `⌘`+`1`–`9` | jump to buffer/tab N |
 | `[` / `]` | previous / next buffer |
 | `x` | close current buffer |
 | `Tab` | toggle file tree |
