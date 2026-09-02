@@ -245,10 +245,60 @@ async function listenForChanges() {
   });
 }
 
+// Intercept link clicks so the webview never navigates away from the app.
+// External links open in the system browser, #anchors scroll within the
+// preview, and relative links open as a new buffer.
+function handleLinkClick(e) {
+  const a = e.target.closest("a");
+  if (!a) return;
+  const href = a.getAttribute("href");
+  if (!href) return;
+  e.preventDefault();
+
+  if (href.startsWith("#")) {
+    const id = decodeURIComponent(href.slice(1));
+    const target = preview().querySelector(
+      `[id="${CSS.escape(id)}"], [name="${CSS.escape(id)}"]`
+    );
+    if (target) target.scrollIntoView({ behavior: "smooth", block: "start" });
+    return;
+  }
+  if (/^[a-z][a-z0-9+.-]*:/i.test(href)) {
+    invoke("open_external", { url: href }); // http(s), mailto, … -> browser
+    return;
+  }
+  const resolved = resolveRelative(active >= 0 ? buffers[active].target : null, href);
+  if (resolved) openTarget(resolved);
+}
+
+// Resolve a relative link against the current document's location.
+function resolveRelative(base, href) {
+  if (!base) return null;
+  href = href.split(/[?#]/)[0];
+  if (!href) return null;
+  let host = "";
+  let path = base;
+  const m = base.match(/^([^/:]+):(.*)$/); // host:path
+  if (m) {
+    host = `${m[1]}:`;
+    path = m[2];
+  }
+  const baseDir = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
+  const combined = href.startsWith("/") ? href : (baseDir ? `${baseDir}/${href}` : href);
+  const parts = [];
+  for (const seg of combined.split("/")) {
+    if (seg === "" || seg === ".") continue;
+    if (seg === "..") parts.pop();
+    else parts.push(seg);
+  }
+  return host + (combined.startsWith("/") ? "/" : "") + parts.join("/");
+}
+
 async function start() {
   await loadHighlightCss();
   await listenForChanges();
   preview().addEventListener("scroll", updateStatus);
+  preview().addEventListener("click", handleLinkClick);
 
   let s;
   try {

@@ -30,6 +30,8 @@ fn gfm_options() -> Options<'static> {
     // Math: `$...$` / `$$...$$` -> <span data-math-style>, rendered by KaTeX
     // in the frontend.
     options.extension.math_dollars = true;
+    // GitHub-style heading ids so in-page `#anchor` links resolve.
+    options.extension.header_ids = Some(String::new());
     options.render.unsafe_ = false;
     options
 }
@@ -107,6 +109,15 @@ mod tests {
         let html = to_html("# Hello");
         assert!(html.contains("<h1>"), "expected an h1, got: {html}");
         assert!(html.contains("Hello"));
+    }
+
+    #[test]
+    fn headings_get_ids_for_anchor_links() {
+        let html = to_html("## My Section");
+        assert!(
+            html.contains("id=\"my-section\""),
+            "expected a slug id, got: {html}"
+        );
     }
 
     #[test]

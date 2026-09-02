@@ -468,6 +468,15 @@ fn watch(app: AppHandle, target: String) {
     start_watch(app, target);
 }
 
+/// Open a URL in the user's default browser (for external links in documents).
+#[tauri::command]
+fn open_external(app: AppHandle, url: String) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    app.opener()
+        .open_url(url, None::<String>)
+        .map_err(|e| e.to_string())
+}
+
 /// Save a target (local or remote) to a local path; returns the saved path.
 #[tauri::command]
 async fn download(target: String, dest: String) -> Result<String, String> {
@@ -494,6 +503,7 @@ pub fn run() {
             list_dir,
             watch,
             download,
+            open_external,
             quit
         ])
         .run(tauri::generate_context!())
