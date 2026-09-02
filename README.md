@@ -28,6 +28,9 @@ installed on the remote**.
   remote PDFs over SSH, without copying them down first.
 - Opens plain text files as raw text — only `.md`/`.markdown` get the markdown
   treatment, so a `.txt`, log, or config file shows verbatim.
+- Clicking a link: `#anchors` scroll, relative links open in a new tab, and
+  http(s) links to documents (`.md`/`.pdf`/text — e.g. a raw GitHub URL) are
+  fetched and opened in a tab; actual web pages open in your browser.
 - Live reload: edit in your own editor, the preview updates itself.
 - Keyboard-driven, zathura-style.
 

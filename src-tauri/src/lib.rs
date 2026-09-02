@@ -53,6 +53,76 @@ fn is_pdf(name: &str) -> bool {
     name.to_lowercase().ends_with(".pdf")
 }
 
+fn is_url(target: &str) -> bool {
+    target.starts_with("http://") || target.starts_with("https://")
+}
+
+/// What kind of thing an http(s) resource is, for deciding tab vs browser.
+#[derive(Debug, PartialEq, Eq)]
+enum WebKind {
+    Pdf,
+    Markdown,
+    Text,
+    NotDocument,
+}
+
+/// Classify a fetched web resource from its content-type and URL.
+fn classify_web(content_type: &str, url: &str) -> WebKind {
+    let ct = content_type.to_lowercase();
+    let path = url.split(['?', '#']).next().unwrap_or(url).to_lowercase();
+    if ct.contains("pdf") || path.ends_with(".pdf") {
+        WebKind::Pdf
+    } else if ct.contains("html") {
+        WebKind::NotDocument
+    } else if path.ends_with(".md") || path.ends_with(".markdown") || ct.contains("markdown") {
+        WebKind::Markdown
+    } else if ct.starts_with("text/") || path.ends_with(".txt") {
+        WebKind::Text
+    } else {
+        WebKind::NotDocument
+    }
+}
+
+/// Fetch an http(s) URL and render it if it's a document mdview understands.
+/// Returns Err("NOT_A_DOCUMENT") for web pages so the caller opens the browser.
+fn open_url(url: &str) -> Result<Document, String> {
+    use std::io::Read;
+
+    let resp = ureq::get(url).call().map_err(|e| e.to_string())?;
+    let content_type = resp.header("content-type").unwrap_or("").to_string();
+    let mut bytes = Vec::new();
+    resp.into_reader()
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+
+    let title = url
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(url)
+        .rsplit('/')
+        .find(|s| !s.is_empty())
+        .unwrap_or(url)
+        .to_string();
+
+    match classify_web(&content_type, url) {
+        WebKind::Pdf => Ok(Document::pdf(base64_encode(&bytes), title, url.to_string())),
+        WebKind::NotDocument => Err("NOT_A_DOCUMENT".to_string()),
+        WebKind::Markdown => {
+            let text = decode(bytes, url).map_err(|_| "NOT_A_DOCUMENT".to_string())?;
+            // Don't inline images from the web; external URLs load in the webview.
+            Ok(Document::markdown(
+                render::to_html_with_images(&text, |_| None),
+                title,
+                url.to_string(),
+            ))
+        }
+        WebKind::Text => {
+            let text = decode(bytes, url).map_err(|_| "NOT_A_DOCUMENT".to_string())?;
+            Ok(Document::markdown(render::to_raw(&text), title, url.to_string()))
+        }
+    }
+}
+
 fn base64_encode(bytes: &[u8]) -> String {
     use base64::Engine;
     base64::engine::general_purpose::STANDARD.encode(bytes)
@@ -66,6 +136,9 @@ const MAX_BYTES: u64 = 5 * 1024 * 1024;
 ///
 /// `force` bypasses the large-file size cap (set after the user confirms).
 fn open_location(target: &str, force: bool) -> Result<Document, String> {
+    if is_url(target) {
+        return open_url(target);
+    }
     let stat = stat_target(target)?;
     if stat.is_dir {
         return Err(format!("{target} is a directory"));
@@ -205,7 +278,10 @@ async fn open(app: AppHandle, target: String, force: bool) -> Result<Document, S
     let doc = tokio::task::spawn_blocking(move || open_location(&t, force))
         .await
         .map_err(|e| e.to_string())??;
-    start_watch(app, target);
+    // URLs aren't on a local/remote filesystem, so there's nothing to watch.
+    if !is_url(&target) {
+        start_watch(app, target);
+    }
     Ok(doc)
 }
 
@@ -406,6 +482,19 @@ struct Startup {
 
 /// Resolve the CLI target into startup state (dir -> tree, file -> document).
 fn resolve_startup(target: &str) -> Startup {
+    // A URL on the command line opens as a document (no tree, no stat).
+    if is_url(target) {
+        return match open_location(target, false) {
+            Ok(doc) => Startup {
+                document: Some(doc),
+                ..Default::default()
+            },
+            Err(e) => Startup {
+                error: Some(e),
+                ..Default::default()
+            },
+        };
+    }
     match target_is_dir(target) {
         Ok(true) => Startup {
             tree_root: Some(target.to_string()),
@@ -584,6 +673,38 @@ mod tests {
         assert!(doc.pdf_base64.is_some());
         assert!(doc.html.is_empty());
         let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn classify_web_picks_document_vs_page() {
+        use WebKind::*;
+        assert_eq!(classify_web("text/html; charset=utf-8", "https://x.com"), NotDocument);
+        assert_eq!(classify_web("text/markdown", "https://x/readme"), Markdown);
+        assert_eq!(classify_web("", "https://x/readme.md"), Markdown);
+        assert_eq!(classify_web("application/pdf", "https://x/doc"), Pdf);
+        assert_eq!(classify_web("", "https://x/doc.pdf"), Pdf);
+        assert_eq!(classify_web("text/plain", "https://x/notes.txt"), Text);
+        assert_eq!(classify_web("text/plain", "https://x/data"), Text);
+        assert_eq!(classify_web("", "https://x/page"), NotDocument);
+        // Query strings don't fool the extension check.
+        assert_eq!(classify_web("", "https://x/a.md?v=2"), Markdown);
+    }
+
+    #[test]
+    #[ignore] // needs network; run with: cargo test -- --ignored
+    fn open_url_fetches_a_real_markdown_file() {
+        let doc = open_url("https://raw.githubusercontent.com/rust-lang/rust/master/README.md")
+            .expect("fetch should succeed");
+        assert_eq!(doc.kind, "markdown");
+        assert!(doc.html.len() > 100, "expected rendered content");
+    }
+
+    #[test]
+    fn is_url_detects_http() {
+        assert!(is_url("https://example.com/a.md"));
+        assert!(is_url("http://example.com"));
+        assert!(!is_url("host:notes/a.md"));
+        assert!(!is_url("./local.md"));
     }
 
     #[test]

@@ -263,8 +263,12 @@ function handleLinkClick(e) {
     if (target) target.scrollIntoView({ behavior: "smooth", block: "start" });
     return;
   }
+  if (/^https?:/i.test(href)) {
+    openTarget(href); // fetch in-app; falls back to browser if not a document
+    return;
+  }
   if (/^[a-z][a-z0-9+.-]*:/i.test(href)) {
-    invoke("open_external", { url: href }); // http(s), mailto, … -> browser
+    invoke("open_external", { url: href }); // mailto:, tel:, … -> browser
     return;
   }
   const resolved = resolveRelative(active >= 0 ? buffers[active].target : null, href);
@@ -337,6 +341,10 @@ async function openTarget(target, force = false) {
     await addBuffer(await invoke("open", { target, force }));
   } catch (err) {
     const msg = String(err);
+    if (msg.includes("NOT_A_DOCUMENT")) {
+      invoke("open_external", { url: target }); // a web page, not a doc -> browser
+      return;
+    }
     if (msg.startsWith("TOO_LARGE:")) {
       const mb = (parseInt(msg.slice("TOO_LARGE:".length), 10) / (1024 * 1024)).toFixed(1);
       if (confirm(`This file is ${mb} MB. Open it anyway?`)) openTarget(target, true);
