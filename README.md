@@ -18,7 +18,8 @@ installed on the remote**.
 - VSCode-like rendering (GitHub-Flavored Markdown via `comrak`) with
   syntax-highlighted code blocks (`syntect`), light/dark aware.
 - Open local **or** remote files over SSH/SFTP — reuses your `~/.ssh/config`,
-  keys, and ssh-agent. No sshfs, no remote agent, no macFUSE.
+  keys, and ssh-agent, including `ProxyJump` for hosts behind a gateway. No
+  sshfs, no remote agent, no macFUSE.
 - Lazy file-tree sidebar for browsing directories (local or remote).
 - Renders embedded images — local **and** remote ones are read through the same
   SSH/SFTP path and inlined, so they show up over SSH too.
@@ -44,7 +45,10 @@ mdview myhost:project/          # remote folder (opens the tree)
 mdview                          # empty window; press o to open
 ```
 
-`myhost` is any alias from your `~/.ssh/config`.
+`myhost` is any alias from your `~/.ssh/config`. `HostName`, `User`, `Port`,
+`IdentityFile`, and `ProxyJump` are honoured, so a host only reachable through a
+gateway works the same as it does with `ssh` — the hops are dialled in turn and
+the session is tunnelled through them.
 
 ## Keybindings
 
